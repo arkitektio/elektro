@@ -12,4 +12,6 @@ fragment SimulationState on SimulationState {
   }
   duration
   dt
+  engine
+  engineVersion
 }

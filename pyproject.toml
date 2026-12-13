@@ -23,11 +23,15 @@ dependencies = [
     "arkitekt-spec>=14",
     # The service wiring (Alias, Require, FaktsAuthLink); it came through rekuest before.
     "fakts>=6.1",
+    # Mechanism definitions, hashing and the NMODL emitter.
+    "elektro-mechanisms>=0.1,<0.2",
 ]
 
 [project.optional-dependencies]
 turms = ["turms>=3.0"]
-neuron = ["neuron>=8.0.0; sys_platform != 'win32'"]
+neuron = ["neuron>=9.0.0; sys_platform != 'win32'"]
+# Differentiable runs and fits.
+jaxley = ["elektro-mechanisms[jaxley]>=0.1,<0.2", "optax>=0.2"]
 table = ["pyarrow>=12.0.1", "pandas>=2.2", "duckdb>=1.0"]
 # The sparse wire format a spike raster is uploaded in. An extra: a client that never uploads
 # a sparse dataset should not carry it.

@@ -1,4 +1,4 @@
-"""Unit tests for the stimulus/record pydantic models in ``elektro.neuron.simulate``.
+"""Unit tests for the stimulus/record pydantic models in ``elektro.simulation``.
 
 These models carry pint-backed unit quantities (via ``kanne.scalars``); the tests
 mirror how the user's script constructs them with pint quantities.
@@ -8,7 +8,7 @@ import pytest
 from pint import UnitRegistry
 
 from elektro.api.schema import RecordingKind, StimulusKind
-from elektro.neuron.simulate import (
+from elektro.simulation import (
     CurrentClampStimulus,
     SineWaveStimulus,
     VRecord,
@@ -85,3 +85,74 @@ def test_white_noise_stimulus_defaults() -> None:
     """WhiteNoiseStimulus defaults to a 0.05 nA noise level."""
     stim = WhiteNoiseStimulus(cell="cell_1", location="soma")
     assert stim.noise_level.to("nanoampere").magnitude == pytest.approx(0.05)
+
+
+# --- waveforms: one array per place, the same for every engine ---------------------
+
+import numpy as np  # noqa: E402
+from kanne.scalars import Duration, ElectricCurrent, Frequency  # noqa: E402
+
+from elektro.api.schema import NeuronModelConfig  # noqa: E402
+from elektro.simulation import TimeGrid, build_waveforms, resolve_noise_seeds  # noqa: E402
+
+CONFIG = NeuronModelConfig.model_construct(
+    inputs=[
+        type(
+            "Port",
+            (),
+            {"id": "soma_clamp", "cell": "c", "location": "soma", "position": 0.5},
+        )()
+    ]
+)
+
+
+def _wave(stims: list, dt: str = "0.025 ms", duration: str = "200 ms") -> np.ndarray:
+    (wave,) = build_waveforms(
+        resolve_noise_seeds(stims), CONFIG, TimeGrid.of(duration, dt)
+    ).values()
+    return wave
+
+
+def _noise(**kwargs: object) -> WhiteNoiseStimulus:
+    return WhiteNoiseStimulus.model_validate(
+        {"cell": "c", "location": "soma", "noise_level": "0.02 nanoampere", **kwargs}
+    )
+
+
+def test_an_input_port_places_a_stimulus() -> None:
+    stim = CurrentClampStimulus(input_port="soma_clamp", delay=Duration("10 ms"))
+    (place,) = build_waveforms([stim], CONFIG, TimeGrid.of("50 ms", "0.025 ms"))
+    assert place == ("c", "soma", 0.5, "soma_clamp")
+
+
+def test_seeded_noise_is_reproducible() -> None:
+    np.testing.assert_array_equal(_wave([_noise(seed=1)]), _wave([_noise(seed=1)]))
+    assert not np.array_equal(_wave([_noise(seed=1)]), _wave([_noise(seed=2)]))
+
+
+def test_unseeded_noise_reports_its_seed() -> None:
+    (played,) = resolve_noise_seeds([_noise()])
+    assert isinstance(played, WhiteNoiseStimulus) and played.seed is not None
+
+
+def test_noise_power_is_dt_invariant() -> None:
+    reference = _noise(seed=3, reference_dt="0.05 ms")
+    coarse = np.std(_wave([reference], dt="0.05 ms", duration="2000 ms"))
+    fine = np.std(_wave([reference], dt="0.0125 ms", duration="2000 ms"))
+    assert coarse == pytest.approx(0.02, rel=0.02)
+    assert fine == pytest.approx(0.04, rel=0.02)
+
+
+def test_stimuli_honour_delay_and_duration() -> None:
+    sine = SineWaveStimulus(
+        cell="c",
+        location="soma",
+        frequency=Frequency("100 Hz"),
+        amplitude=ElectricCurrent("0.1 nanoampere"),
+        delay=Duration("50 ms"),
+        duration=Duration("100 ms"),
+    )
+    wave = _wave([sine, _noise(seed=4, delay="50 ms", duration="100 ms")])
+    times = TimeGrid.of("200 ms", "0.025 ms").times
+    assert np.all(wave[times < 50.0] == 0.0) and np.all(wave[times >= 150.0] == 0.0)
+    assert np.any(wave[(times >= 50.0) & (times < 150.0)] != 0.0)

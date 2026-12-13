@@ -48,7 +48,7 @@ def _biophysics() -> BiophysicsInput:
                 mechanisms=["pas", "hh"],
                 sectionParams=[
                     SectionParamMapInput(
-                        param="g_pas",
+                        param="g",
                         mechanism="pas",
                         distribution=DistributionInput(value="0.001 S/cm2"),
                         description="leak",
@@ -62,9 +62,10 @@ def _biophysics() -> BiophysicsInput:
 def _config() -> ModelConfigInput:
     return ModelConfigInput(
         cells=[CellInput(id="cell_1", biophysics=_biophysics(), topology=_topology())],
-        netSynapses=[],
-        netStimulators=[],
-        netConnections=[],
+        mechanisms=[
+            {"name": "pas", "hash": "0" * 64},
+            {"name": "hh", "hash": "1" * 64},
+        ],
         vInit="-70 mV",
         temperature="310.15 K",
     )
@@ -90,9 +91,9 @@ def test_biophysics_get_compartment_for_id() -> None:
 def test_compartment_get_section_param_for_id() -> None:
     """``get_section_param_for_id`` returns the matching param and raises for unknown ids."""
     comp = _biophysics().get_compartment_for_id("soma")
-    assert comp.get_section_param_for_id("g_pas").distribution.value.to(
-        "S/cm**2"
-    ).magnitude == pytest.approx(0.001)
+    value = comp.get_section_param_for_id("g").distribution.value
+    assert value is not None
+    assert value.to("S/cm**2").magnitude == pytest.approx(0.001)
     with pytest.raises(ValueError):
         comp.get_section_param_for_id("missing")
 
@@ -110,9 +111,9 @@ def test_field_alias_population() -> None:
     """snake_case attributes resolve even though they were set via camelCase aliases."""
     config = _config()
     assert config.v_init.to("millivolt").magnitude == -70
-    assert config.net_synapses == []
+    assert config.mechanism_params is None or config.mechanism_params == []
     comp = config.get_cell_for_id("cell_1").biophysics.get_compartment_for_id("soma")
-    assert comp.section_params[0].param == "g_pas"
+    assert comp.section_params[0].param == "g"
 
 
 def test_extra_fields_forbidden() -> None:

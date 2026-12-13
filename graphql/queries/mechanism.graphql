@@ -1,0 +1,11 @@
+query GetMechanism($id: ID!) {
+  mechanism(id: $id) {
+    ...Mechanism
+  }
+}
+
+query ListMechanisms($filter: MechanismFilter, $pagination: OffsetPaginationInput) {
+  mechanisms(filters: $filter, pagination: $pagination) {
+    ...Mechanism
+  }
+}

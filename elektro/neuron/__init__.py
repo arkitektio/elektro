@@ -1,15 +1,5 @@
-"""NEURON model environment parsing and simulation helpers."""
+"""Running models on NEURON, from the NMODL their pinned definitions generate."""
 
-from .parse import (
-    acreate_mod_environment_from_directory,
-    build_and_zip_environment,
-    create_mod_environment_from_directory,
-    parse_mod_file_to_schema,
-)
+from .simulate import aensure_compiled_mechanisms, arun_simulation, asimulate
 
-__all__ = [
-    "build_and_zip_environment",
-    "parse_mod_file_to_schema",
-    "acreate_mod_environment_from_directory",
-    "create_mod_environment_from_directory",
-]
+__all__ = ["aensure_compiled_mechanisms", "arun_simulation", "asimulate"]

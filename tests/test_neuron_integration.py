@@ -1,8 +1,7 @@
 """Integration tests for the neuron-model workflow against a deployed Elektro.
 
-Mirrors the user's script: build a ModEnvironment from .mod files, create a
-NeuronModel, and (when NEURON is available locally) run a simulation end-to-end
-and assemble an Experiment.
+Create a mechanism from its definition, a NeuronModel pinning it, and (with NEURON
+installed) run and publish a simulation and assemble an Experiment from it.
 
 Requires the Docker stack via the ``elektro`` session fixture (conftest.py).
 """
@@ -13,59 +12,25 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from elektro_mechanisms import definition_hash
+from elektro_mechanisms.library import PAS
 
 from elektro.api.schema import (
     BiophysicsInput,
     CellInput,
     CompartmentInput,
+    InputPortInput,
     ModelConfigInput,
     SectionInput,
     TopologyInput,
 )
-from elektro.neuron.parse import build_and_zip_environment
+from elektro.mechanisms import aensure_mechanism, pin
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
-    from elektro.api.schema import MechanismInput
     from elektro.elektro import Elektro
 
-LEAK_MOD = """
-TITLE Simple passive leak channel
 
-NEURON {
-    SUFFIX customleak
-    NONSPECIFIC_CURRENT i
-    RANGE g, e
-}
-
-PARAMETER {
-    g = 0.001 (S/cm2)
-    e = -65 (mV)
-}
-
-ASSIGNED {
-    v (mV)
-    i (mA/cm2)
-}
-
-BREAKPOINT {
-    i = g * (v - e)
-}
-"""
-
-
-def _build_environment(tmp_path: Path) -> tuple[str, list[MechanismInput]]:
-    """Write a leak .mod file under ``tmp_path`` and build/zip its environment."""
-    model_dir = tmp_path / "models"
-    model_dir.mkdir()
-    (model_dir / "customleak.mod").write_text(LEAK_MOD, encoding="utf-8")
-    return build_and_zip_environment(
-        str(model_dir), output_zip_path=str(tmp_path / "mechanisms.zip")
-    )
-
-
-def _config(environment_id: str) -> ModelConfigInput:
+def _config() -> ModelConfigInput:
     topology = TopologyInput(
         sections=[
             SectionInput(
@@ -74,72 +39,53 @@ def _config(environment_id: str) -> ModelConfigInput:
         ]
     )
     biophysics = BiophysicsInput(
-        compartments=[CompartmentInput(id="soma", mechanisms=["customleak"])]
+        compartments=[CompartmentInput(id="soma", mechanisms=["leak"])]
     )
     return ModelConfigInput(
         cells=[CellInput(id="cell_1", biophysics=biophysics, topology=topology)],
-        netSynapses=[],
-        netStimulators=[],
-        netConnections=[],
+        mechanisms=[pin("leak", PAS)],
+        inputs=[InputPortInput(id="soma", cell="cell_1", location="soma")],
         vInit="-65 mV",
         temperature="310.15 K",
     )
 
 
 @pytest.mark.integration
-def test_create_mod_environment(elektro: Elektro, tmp_path: Path) -> None:
-    """Creating a ModEnvironment registers the custom leak mechanism."""
-    zip_file, mechanisms = _build_environment(tmp_path)
-    env = elektro.create_mod_environment(
-        name="customleak-env", zip_file=zip_file, mechanisms=mechanisms
-    )
-    assert env.id
-    assert any(m.name == "customleak" for m in env.mechanisms)
+def test_create_mechanism(elektro: Elektro) -> None:
+    """A definition becomes a mechanism keyed by its hash; creating it again returns it."""
+    from koil import unkoil
+
+    first = unkoil(aensure_mechanism, elektro, PAS)
+    again = unkoil(aensure_mechanism, elektro, PAS)
+    assert first.hash == definition_hash(PAS) and again.id == first.id
 
 
 @pytest.mark.integration
-def test_create_neuronmodel_and_config_roundtrip(
-    elektro: Elektro, tmp_path: Path
-) -> None:
-    """A created NeuronModel's config round-trips back to a ModelConfigInput."""
-    zip_file, mechanisms = _build_environment(tmp_path)
-    env = elektro.create_mod_environment(
-        name="customleak-env-2", zip_file=zip_file, mechanisms=mechanisms
-    )
+def test_create_neuronmodel_and_config_roundtrip(elektro: Elektro) -> None:
+    """A created NeuronModel pins its mechanisms, and its config round-trips to an input."""
+    from koil import unkoil
 
+    unkoil(aensure_mechanism, elektro, PAS)
     model = elektro.create_neuronmodel(
-        name="single-soma",
-        config=_config(env.id),
-        environment=env.id,
-        description="leak-only soma",
+        name="single-soma", config=_config(), description="leak-only soma"
     )
-    assert model.id
-    # The returned config converts back to a ModelConfigInput cleanly.
-    as_input = model.config.as_input()
-    assert as_input.cell_ids == ["cell_1"]
+    assert [m.hash for m in model.mechanisms] == [definition_hash(PAS)]
+    assert model.config.as_input().cell_ids == ["cell_1"]
 
 
 @pytest.mark.integration
-def test_run_simulation_and_experiment(elektro: Elektro, tmp_path: Path) -> None:
+def test_run_simulation_and_experiment(elektro: Elektro) -> None:
     """End-to-end: run a NEURON simulation and assemble an Experiment from it."""
-    pytest.importorskip("neuron")  # end-to-end run compiles & executes locally
+    pytest.importorskip("neuron")
 
     from kanne.scalars import Duration, ElectricCurrent
     from koil import unkoil
 
-    from elektro.neuron.simulate import (
-        CurrentClampStimulus,
-        VRecord,
-        arun_simulation,
-    )
+    from elektro.neuron import arun_simulation
+    from elektro.simulation import CurrentClampStimulus, VRecord
 
-    zip_file, mechanisms = _build_environment(tmp_path)
-    env = elektro.create_mod_environment(
-        name="customleak-env-3", zip_file=zip_file, mechanisms=mechanisms
-    )
-    model = elektro.create_neuronmodel(
-        name="single-soma-sim", config=_config(env.id), environment=env.id
-    )
+    unkoil(aensure_mechanism, elektro, PAS)
+    model = elektro.create_neuronmodel(name="single-soma-sim", config=_config())
 
     run = unkoil(
         arun_simulation,
@@ -147,13 +93,11 @@ def test_run_simulation_and_experiment(elektro: Elektro, tmp_path: Path) -> None
         model=model,
         duration="50 ms",
         records=[VRecord(cell="cell_1", location="soma", position=0.5)],
-        stims=[
+        stims=[  # pyright: ignore[reportArgumentType]
             CurrentClampStimulus(
-                cell="cell_1",
-                location="soma",
-                position=0.5,
+                input_port="soma",
                 amp=ElectricCurrent("0.1 nanoampere"),
-                delay="10 ms",
+                delay=Duration("10 ms"),
             )
         ],
         dt="0.025 ms",
@@ -173,9 +117,11 @@ def test_run_simulation_and_experiment(elektro: Elektro, tmp_path: Path) -> None
         0.025
     )
     assert recorded_anchor.recording_site is not None
+    assert recorded_anchor.simulation.engine == "NEURON"
     injected_anchor = elektro.get_array_dataset_anchors(injected.id).anchors[0]
     assert injected_anchor.simulation is None
     assert injected_anchor.stimulus_site is not None
+    assert injected_anchor.stimulus_site.input_port == "soma"
 
     # The model's runs are read off the graph: its simulated datasets, grouped by clock.
     sessions = elektro.get_neuron_model_sessions(model.id).sessions

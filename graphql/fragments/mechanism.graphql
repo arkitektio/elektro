@@ -1,8 +1,22 @@
 fragment Mechanism on Mechanism {
   id
   name
+  description
+  hash
+  definition
+  states
+  exposures
   parameters {
-    key 
-    kind
+    name
+    dimension
+    unit
+    default
+  }
+  ions {
+    species
+    valence
+    reads
+    writesCurrent
+    concentrationState
   }
 }

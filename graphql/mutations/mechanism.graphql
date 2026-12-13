@@ -1,0 +1,15 @@
+mutation CreateMechanism($input: CreateMechanismInput!) {
+  createMechanism(input: $input) {
+    ...Mechanism
+  }
+}
+
+mutation RecordMechanismCheck($input: RecordMechanismCheckInput!) {
+  recordMechanismCheck(input: $input) {
+    ...Mechanism
+  }
+}
+
+mutation DeleteMechanism($input: DeleteMechanismInput!) {
+  deleteMechanism(input: $input)
+}
