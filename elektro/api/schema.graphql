@@ -4277,6 +4277,16 @@ type Ion {
   The extracellular concentration for this ion (NEURON <ion>o, e.g. nao).
   """
   externalConcentration: Concentration
+
+  """The values a fit may change."""
+  trainables: [IonTrainable!]!
+}
+
+"""An ion value a fit may change"""
+enum IonField {
+  REVERSAL_POTENTIAL
+  INTERNAL_CONCENTRATION
+  EXTERNAL_CONCENTRATION
 }
 
 """
@@ -4307,12 +4317,35 @@ input IonInput {
   The extracellular concentration for this ion (NEURON <ion>o, e.g. nao).
   """
   externalConcentration: Concentration = null
+
+  """
+  The values a fit may change: set ones only; a reversal under FIXED_REVERSAL, an internal concentration not under ACCUMULATED.
+  """
+  trainables: [IonTrainableInput!]! = []
 }
 
 enum IonStyle {
   FIXED_REVERSAL
   NERNST
   ACCUMULATED
+}
+
+"""An ion value a fit may change."""
+type IonTrainable {
+  """Which value is trainable."""
+  field: IonField!
+
+  """The range a fit keeps it in."""
+  bounds: Bounds!
+}
+
+"""An ion value a fit may change."""
+input IonTrainableInput {
+  """Which value is trainable."""
+  field: IonField!
+
+  """The range a fit keeps it in."""
+  bounds: BoundsInput!
 }
 
 """
@@ -4656,6 +4689,12 @@ type MechanismParam {
 
   """Description of the parameter"""
   description: String
+
+  """Whether a fit may change it."""
+  trainable: Boolean!
+
+  """The range a fit keeps it in."""
+  bounds: Bounds
 }
 
 """
@@ -4675,6 +4714,12 @@ input MechanismParamInput {
 
   """Description of the parameter"""
   description: String = null
+
+  """Whether a fit may change it (where no compartment sets it itself)."""
+  trainable: Boolean! = false
+
+  """The range a fit keeps it in. Required when trainable."""
+  bounds: BoundsInput = null
 }
 
 """A parameter a mechanism declares"""
@@ -4864,6 +4909,9 @@ type ModelConfig {
 
   """An optional label for the model configuration."""
   label: String
+
+  """The model-wide values a fit may change."""
+  trainables: [ModelTrainable!]!
 }
 
 """Input for the configuration of a model."""
@@ -4907,6 +4955,37 @@ input ModelConfigInput {
 
   """An optional label for the model configuration."""
   label: String = null
+
+  """
+  The model-wide values a fit may change: ra and cm (set ones, where a section has none of its own), temperature, v_init.
+  """
+  trainables: [ModelTrainableInput!]! = []
+}
+
+"""A model-wide value a fit may change"""
+enum ModelField {
+  RA
+  CM
+  TEMPERATURE
+  V_INIT
+}
+
+"""A model-wide value a fit may change."""
+type ModelTrainable {
+  """Which value is trainable."""
+  field: ModelField!
+
+  """The range a fit keeps it in."""
+  bounds: Bounds!
+}
+
+"""A model-wide value a fit may change."""
+input ModelTrainableInput {
+  """Which value is trainable."""
+  field: ModelField!
+
+  """The range a fit keeps it in."""
+  bounds: BoundsInput!
 }
 
 type ModelWorkspace {
@@ -6588,6 +6667,9 @@ type Section {
   The connection to this section's parent section. None for the root section of the cell.
   """
   parent: Connection
+
+  """The values a fit may change."""
+  trainables: [SectionTrainable!]!
 }
 
 type SectionDominance {
@@ -6605,6 +6687,14 @@ type SectionDominance {
   electrotonicDistance: Float!
   transferWeight: Float!
   isReference: Boolean!
+}
+
+"""A section value a fit may change"""
+enum SectionField {
+  LENGTH
+  DIAM
+  RA
+  CM
 }
 
 """
@@ -6658,6 +6748,11 @@ input SectionInput {
   The connection to this section's parent section. None for the root section of the cell.
   """
   parent: ConnectionInput = null
+
+  """
+  The values a fit may change: length or diameter of a stylized section (not coords), or its own ra or cm.
+  """
+  trainables: [SectionTrainableInput!]! = []
 }
 
 """
@@ -6703,11 +6798,35 @@ input SectionParamMapInput {
   """Description of the parameter"""
   description: String = null
 
-  """Whether a fit may change this parameter."""
+  """
+  Whether a fit may change this parameter (a linear one: both ends, within the same bounds).
+  """
   trainable: Boolean! = false
 
   """The range a fit keeps it in. Required when trainable."""
   bounds: BoundsInput = null
+}
+
+"""
+A section value a fit may change. A trained length or diameter keeps the segment count as built.
+"""
+type SectionTrainable {
+  """Which value is trainable."""
+  field: SectionField!
+
+  """The range a fit keeps it in."""
+  bounds: Bounds!
+}
+
+"""
+A section value a fit may change. A trained length or diameter keeps the segment count as built.
+"""
+input SectionTrainableInput {
+  """Which value is trainable."""
+  field: SectionField!
+
+  """The range a fit keeps it in."""
+  bounds: BoundsInput!
 }
 
 """Where along one axis a transformation applies"""

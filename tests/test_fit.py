@@ -39,8 +39,10 @@ def test_phase_rate_has_a_gradient() -> None:
 
 def test_bounds_roundtrip() -> None:
     ts = [
-        Trainable("soma", "hh", "gnabar", "S/cm2", 0.01, 1.0, True, 0.12, (0,)),
-        Trainable("soma", "pas", "e", "mV", -80.0, -60.0, False, -65.0, (0,)),
+        Trainable("g", ("model", "X"), "S/cm2", 0.01, 1.0, True, 0.12, "g", 0, (1.0,)),
+        Trainable(
+            "e", ("model", "Y"), "mV", -80.0, -60.0, False, -65.0, "e", 1, (1.0,)
+        ),
     ]
     values = jnp.asarray([0.12, -65.0])
     assert np.allclose(to_values(to_unconstrained(values, ts), ts), values)

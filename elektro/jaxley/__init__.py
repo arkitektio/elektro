@@ -4,6 +4,8 @@ from .build import JaxleyCell, build_cell
 from .fit import (
     Trainable,
     fitted_config,
+    initial_states,
+    integrate,
     phase_rate,
     to_params,
     to_unconstrained,
@@ -19,6 +21,8 @@ __all__ = [
     "asimulate",
     "build_cell",
     "fitted_config",
+    "initial_states",
+    "integrate",
     "phase_rate",
     "simulate",
     "to_params",

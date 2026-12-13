@@ -20,6 +20,7 @@ from elektro.api.schema import (
     NeuronModel,
     NeuronModelConfig,
     Section,
+    SectionField,
     SectionParamMapDistribution,
 )
 from elektro.simulation import pinned_definitions
@@ -61,8 +62,14 @@ def _length_um(sec: Section) -> float:
 
 
 def _nseg(sec: Section, length: float, diam: float, ra: float, cm: float) -> int:
+    """NEURON's segment count; for trainable geometry, the finest a fit may reach (it stays fixed)."""
     if sec.d_lambda is None:
         return int(sec.nseg)
+    for t in sec.trainables:
+        if t.field == SectionField.LENGTH:
+            length = max(length, _value_of(t.bounds.upper, "micrometer"))
+        elif t.field == SectionField.DIAM:
+            diam = min(diam, _value_of(t.bounds.lower, "micrometer"))
     lam = 1e5 * math.sqrt(diam / (4 * math.pi * 100.0 * ra * cm))
     return int((length / (sec.d_lambda * lam) + 0.9) / 2) * 2 + 1
 
@@ -233,6 +240,13 @@ class JaxleyCell:
     def branches(self, category: str) -> list[int]:
         return [i for i, c in enumerate(self.categories) if c == category]
 
+    def section_branches(self, section: str) -> list[int]:
+        return sorted(self.index[p.id][0] for p in self.parts if p.section == section)
+
+    def fractions(self, branches: list[int]) -> list[float]:
+        """Per compartment of ``branches``, where a linear distribution puts it (see `fractions`)."""
+        return fractions(self.parts, self.index, branches)
+
     def key(self, mechanism: str, name: str) -> str:
         """The Jaxley key of a mechanism's parameter or state."""
         owned = {
@@ -244,8 +258,45 @@ class JaxleyCell:
 
 def _value(dist: SectionParamMapDistribution, unit: str, where: str) -> float:
     if not str(dist.kind).endswith("UNIFORM") or dist.value is None:
-        raise NotImplementedError(f"{where}: Jaxley takes uniform distributions only.")
+        raise NotImplementedError(f"{where}: not a uniform value.")
     return _value_of(dist.value, unit)
+
+
+def _ends(
+    dist: SectionParamMapDistribution, unit: str, where: str
+) -> tuple[float, float]:
+    """A distribution's (proximal, distal) values: equal for a uniform one."""
+    if str(dist.kind).endswith("LINEAR"):
+        assert dist.proximal_value is not None and dist.distal_value is not None
+        return _value_of(dist.proximal_value, unit), _value_of(dist.distal_value, unit)
+    if str(dist.kind).endswith("EXPRESSION"):
+        raise NotImplementedError(
+            f"{where}: Jaxley takes uniform and linear distributions only."
+        )
+    value = _value(dist, unit, where)
+    return value, value
+
+
+def fractions(
+    parts: list[Piece], index: dict[str, tuple[int, bool]], branches: list[int]
+) -> list[float]:
+    """Per compartment of ``branches``, in Jaxley order, where a linear distribution puts it.
+
+    As NEURON sets it: along the compartment's own section, the distance from its 0 end over
+    that of the last segment centre (so a 1-segment section is all distal).
+    """
+    nseg: dict[str, int] = defaultdict(int)
+    for p in parts:
+        nseg[p.section] += p.nseg
+    on = {index[p.id][0]: p for p in parts}
+    out = []
+    for b in sorted(branches):
+        p, rev = on[b], index[on[b].id][1]
+        last = (nseg[p.section] - 0.5) / nseg[p.section]
+        for j in range(p.nseg):
+            t = (j + 0.5) / p.nseg
+            out.append((p.x0 + (1 - t if rev else t) * (p.x1 - p.x0)) / last)
+    return out
 
 
 def build_cell(model: NeuronModel) -> JaxleyCell:
@@ -299,14 +350,18 @@ def build_cell(model: NeuronModel) -> JaxleyCell:
                 target = unit(mp.mechanism, mp.param)
                 b.set(f"{mp.mechanism}_{mp.param}", _value_of(mp.value, target))
         for sp in comp.section_params:
-            b.set(
-                f"{sp.mechanism}_{sp.param}",
-                _value(
-                    sp.distribution,
-                    unit(sp.mechanism, sp.param),
-                    f"{p.category} {sp.mechanism}.{sp.param}",
-                ),
+            key = f"{sp.mechanism}_{sp.param}"
+            proximal, distal = _ends(
+                sp.distribution,
+                unit(sp.mechanism, sp.param),
+                f"{p.category} {sp.mechanism}.{sp.param}",
             )
+            if proximal == distal:
+                b.set(key, proximal)
+                continue
+            index = {q.id: (k, r) for k, (q, r, _) in enumerate(order)}
+            for j, f in enumerate(fractions(parts, index, [i])):
+                b.comp(j).set(key, proximal + (distal - proximal) * f)
 
     cell.set("celsius", float(config.temperature.to("degC").magnitude))
     assert cell.nodes is not None
