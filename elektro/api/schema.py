@@ -248,6 +248,8 @@ class DerivationSourceKind(str, Enum):
     'A coordinate system directly, when the source is a space rather than a dataset -- a clock, or a world.'
     NEURON_MODEL = 'NEURON_MODEL'
     "A neuron model, through the space it owns: the direction a retuned model is derived from the one it was edited out of, and the direction a simulated trace is derived from the model that was integrated to compute it. A model's space carries one INDEX axis and nothing placeable, so this edge is always UNMAPPABLE -- it records where the data came from and claims no geometry. It names the *whole* model; which cell and section were recorded stays on the dataset's recording or stimulus site."
+    FIT_SPEC = 'FIT_SPEC'
+    "A fit spec, through the space it owns: the direction a fitted model is derived from the values it freed and their bounds. Always UNMAPPABLE, as a model's edge is."
     __str__ = str.__str__
 
 class DescriptorOperator(str, Enum):
@@ -310,6 +312,20 @@ class FileLinkDirection(str, Enum):
     'The file was produced from the container: a dataset written out as OME-TIFF, a mesh exported to STL. This is the export direction, and the container existed first.'
     __str__ = str.__str__
 
+class FitTargetKind(str, Enum):
+    """Which kind of config value a fit spec frees"""
+    SECTION_PARAM = 'SECTION_PARAM'
+    "A compartment's mechanism parameter (cell, compartment, mechanism, param; a linear one names its end)"
+    MECHANISM_PARAM = 'MECHANISM_PARAM'
+    'A model-wide mechanism parameter (mechanism, param)'
+    SECTION = 'SECTION'
+    "A section's length, diameter, ra or cm (cell, section, sectionField)"
+    MODEL = 'MODEL'
+    "The model's ra, cm, temperature or v_init (modelField)"
+    ION = 'ION'
+    "An ion value, model-wide or a compartment's (ion, ionField; cell and compartment for a compartment's)"
+    __str__ = str.__str__
+
 class IdentificationKind(str, Enum):
     """How one axis is identified -- the discriminator of `IdentificationInput`, and the same question whether the axis belongs to a sparse matrix or to a table. An axis of positions means nothing until something says what those positions *are*, and in this service there are two ways to answer (mikro has five; its mesh and network collections have no counterpart here). `DATASET` authors a FIELD edge, which is also what makes the data reachable from a layer over that source; `TABLE` authors none -- a table states a foreign key"""
     DATASET = 'DATASET'
@@ -336,6 +352,12 @@ class IonStyle(str, Enum):
     FIXED_REVERSAL = 'FIXED_REVERSAL'
     NERNST = 'NERNST'
     ACCUMULATED = 'ACCUMULATED'
+    __str__ = str.__str__
+
+class LinearEnd(str, Enum):
+    """Which end of a linear distribution a fit frees"""
+    PROXIMAL = 'PROXIMAL'
+    DISTAL = 'DISTAL'
     __str__ = str.__str__
 
 class MechanismCheckKind(str, Enum):
@@ -560,6 +582,18 @@ class FieldTransformInput(BaseModel):
     field: ID
     input_axes: list[str] = Field(validation_alias=AliasChoices('input_axes', 'inputAxes'), serialization_alias='inputAxes')
     output_axes: list[str] = Field(validation_alias=AliasChoices('output_axes', 'outputAxes'), serialization_alias='outputAxes')
+
+    def model_post_init(self, context: object, /) -> None:
+        self.__pydantic_fields_set__.update({'kind'})
+    model_config = ConfigDict(extra='forbid', validate_assignment=True)
+
+class FitSpecDerivedFromInput(BaseModel):
+    """The fields a FIT_SPEC derivation reads. Published for codegen; the wire type is the flat DerivedFromInput"""
+    kind: Literal['FIT_SPEC'] = Field(default='FIT_SPEC')
+    transform: 'TransformInput | None' = None
+    value_relation: ValueRelation | None = Field(validation_alias=AliasChoices('value_relation', 'valueRelation'), serialization_alias='valueRelation', default=None)
+    fit_spec: ID = Field(validation_alias=AliasChoices('fit_spec', 'fitSpec'), serialization_alias='fitSpec')
+    fit: 'FitInput | None' = None
 
     def model_post_init(self, context: object, /) -> None:
         self.__pydantic_fields_set__.update({'kind'})
@@ -798,7 +832,7 @@ class BoundingBoxInput(BaseModel):
     model_config = ConfigDict(extra='forbid', validate_assignment=True)
 
 class BoundsInput(BaseModel):
-    """The range a trainable parameter is fitted in."""
+    """The range a fit keeps a value in."""
     lower: GenericQuantity = Field(description='The lower bound, a unit-bearing quantity.')
     upper: GenericQuantity = Field(description='The upper bound, a unit-bearing quantity.')
     transform: Annotated[BoundsTransform | None, GraphQLDefault('LOG')] = Field(default=None, description='The space the parameter is optimized in. LOG needs lower > 0.')
@@ -1040,6 +1074,14 @@ class CreateExperimentInput(BaseModel):
     epoch: datetime | None = None
     model_config = ConfigDict(extra='forbid', validate_assignment=True)
 
+class CreateFitSpecInput(BaseModel):
+    """A neuron model's values a fit may change, each with its bounds"""
+    neuron_model: ID = Field(validation_alias=AliasChoices('neuron_model', 'neuronModel'), serialization_alias='neuronModel')
+    name: str
+    description: str | None = None
+    free: list['FreeValueInput']
+    model_config = ConfigDict(extra='forbid', validate_assignment=True)
+
 class CreateFolderInput(BaseModel):
     """Input for creating a new folder to organize array datasets, recording sessions and files"""
     name: str = Field(description='The name of the folder')
@@ -1255,7 +1297,7 @@ class DeleteTransformationInput(BaseModel):
     """Input for deleting a transformation by ID"""
     id: ID = Field(description='The ID of the transformation to delete')
     model_config = ConfigDict(extra='forbid', validate_assignment=True)
-DerivedFromInput = Annotated[AnnotationCollectionDerivedFromInput | CoordinateSystemDerivedFromInput | DatasetDerivedFromInput | LensDerivedFromInput | NeuronModelDerivedFromInput, Field(discriminator='kind')]
+DerivedFromInput = Annotated[AnnotationCollectionDerivedFromInput | CoordinateSystemDerivedFromInput | DatasetDerivedFromInput | FitSpecDerivedFromInput | LensDerivedFromInput | NeuronModelDerivedFromInput, Field(discriminator='kind')]
 
 class DescriptorConstraintInput(BaseModel):
     """One constraint on an object's descriptors, in the shape a rekuest port states its `requires` in -- so a picker hands a port's constraints on unchanged. `key` is one of the keys the structure declares (e.g. `@elektro/n_space_axes`); a key it does not declare is refused."""
@@ -1395,6 +1437,43 @@ class FinishZarrUploadInput(BaseModel):
     'Default: True'
     model_config = ConfigDict(extra='forbid', validate_assignment=True)
 
+class FitInput(BaseModel):
+    """How a fitted model was fitted, recorded on its edge to the fit spec"""
+    optimizer: str
+    loss: float
+    steps: int
+    model_config = ConfigDict(extra='forbid', validate_assignment=True)
+
+class FitSpecFilter(BaseModel):
+    """No documentation"""
+    ids: list[ID] | None = None
+    search: str | None = None
+    id: ID | None = None
+    name: 'StrFilterLookup | None' = None
+    hash: 'StrFilterLookup | None' = None
+    and_: 'FitSpecFilter | None' = Field(validation_alias=AliasChoices('and_', 'AND'), serialization_alias='AND', default=None)
+    or_: 'FitSpecFilter | None' = Field(validation_alias=AliasChoices('or_', 'OR'), serialization_alias='OR', default=None)
+    not_: 'FitSpecFilter | None' = Field(validation_alias=AliasChoices('not_', 'NOT'), serialization_alias='NOT', default=None)
+    distinct: bool | None = Field(validation_alias=AliasChoices('distinct', 'DISTINCT'), serialization_alias='DISTINCT', default=None)
+    neuron_model: ID | None = Field(validation_alias=AliasChoices('neuron_model', 'neuronModel'), serialization_alias='neuronModel', default=None, description='Only the specs of this neuron model')
+    model_config = ConfigDict(extra='forbid', validate_assignment=True)
+
+class FreeValueInput(BaseModel):
+    """One config value a fit may change: `kind` says which fields name it"""
+    kind: FitTargetKind = Field(description='Which kind of value it is.')
+    cell: str | None = Field(default=None, description='The cell.')
+    compartment: str | None = Field(default=None, description='The compartment.')
+    mechanism: str | None = Field(default=None, description='The mechanism.')
+    param: str | None = Field(default=None, description="The mechanism's parameter.")
+    end: LinearEnd | None = Field(default=None, description='The end of a linear distribution; required for one.')
+    section: str | None = Field(default=None, description='The section.')
+    section_field: SectionField | None = Field(validation_alias=AliasChoices('section_field', 'sectionField'), serialization_alias='sectionField', default=None, description='Which value of the section.')
+    model_field: ModelField | None = Field(validation_alias=AliasChoices('model_field', 'modelField'), serialization_alias='modelField', default=None, description='Which model-wide value.')
+    ion: str | None = Field(default=None, description='The ion species.')
+    ion_field: IonField | None = Field(validation_alias=AliasChoices('ion_field', 'ionField'), serialization_alias='ionField', default=None, description='Which value of the ion.')
+    bounds: BoundsInput = Field(description='The range a fit keeps it in.')
+    model_config = ConfigDict(extra='forbid', validate_assignment=True)
+
 class FromFileLike(BaseModel):
     """Input for creating a file record from an uploaded big-file store"""
     file: FileLike = Field(description='The uploaded big-file store to create the file from')
@@ -1444,14 +1523,6 @@ class IonInput(BaseModel):
     reversal_potential: ElectricPotential | None = Field(validation_alias=AliasChoices('reversal_potential', 'reversalPotential'), serialization_alias='reversalPotential', default=None, description="The reversal potential for this ion (NEURON e<ion>, e.g. ena). Unset leaves NEURON's default.")
     internal_concentration: Concentration | None = Field(validation_alias=AliasChoices('internal_concentration', 'internalConcentration'), serialization_alias='internalConcentration', default=None, description='The intracellular concentration for this ion (NEURON <ion>i, e.g. nai).')
     external_concentration: Concentration | None = Field(validation_alias=AliasChoices('external_concentration', 'externalConcentration'), serialization_alias='externalConcentration', default=None, description='The extracellular concentration for this ion (NEURON <ion>o, e.g. nao).')
-    trainables: Annotated[list['IonTrainableInput'] | None, GraphQLDefault('[]')] = Field(default=None, description='The values a fit may change: set ones only; a reversal under FIXED_REVERSAL, an internal concentration not under ACCUMULATED.')
-    'The values a fit may change: set ones only; a reversal under FIXED_REVERSAL, an internal concentration not under ACCUMULATED.\nDefault: []'
-    model_config = ConfigDict(extra='forbid', validate_assignment=True)
-
-class IonTrainableInput(BaseModel):
-    """An ion value a fit may change."""
-    field: IonField = Field(description='Which value is trainable.')
-    bounds: BoundsInput = Field(description='The range a fit keeps it in.')
     model_config = ConfigDict(extra='forbid', validate_assignment=True)
 
 class JoinStepInput(BaseModel):
@@ -1511,9 +1582,6 @@ class MechanismParamInput(BaseModel):
     param: str = Field(description='The name of the parameter.')
     value: GenericQuantity = Field(description="The value, as a unit-bearing quantity (e.g. '2 dimensionless', '10 mV').")
     description: str | None = Field(default=None, description='Description of the parameter')
-    trainable: Annotated[bool | None, GraphQLDefault('False')] = Field(default=None, description='Whether a fit may change it (where no compartment sets it itself).')
-    'Whether a fit may change it (where no compartment sets it itself).\nDefault: False'
-    bounds: BoundsInput | None = Field(default=None, description='The range a fit keeps it in. Required when trainable.')
     model_config = ConfigDict(extra='forbid', validate_assignment=True)
 
 class MechanismRefInput(BaseModel):
@@ -1559,14 +1627,6 @@ class ModelConfigInput(ModelConfigInputTrait, BaseModel):
     temperature: Annotated[Temperature | None, GraphQLDefault('309.15 K')] = Field(default=None, description='Simulation bath temperature.')
     'Simulation bath temperature.\nDefault: 309.15 K'
     label: str | None = Field(default=None, description='An optional label for the model configuration.')
-    trainables: Annotated[list['ModelTrainableInput'] | None, GraphQLDefault('[]')] = Field(default=None, description='The model-wide values a fit may change: ra and cm (set ones, where a section has none of its own), temperature, v_init.')
-    'The model-wide values a fit may change: ra and cm (set ones, where a section has none of its own), temperature, v_init.\nDefault: []'
-    model_config = ConfigDict(extra='forbid', validate_assignment=True)
-
-class ModelTrainableInput(BaseModel):
-    """A model-wide value a fit may change."""
-    field: ModelField = Field(description='Which value is trainable.')
-    bounds: BoundsInput = Field(description='The range a fit keeps it in.')
     model_config = ConfigDict(extra='forbid', validate_assignment=True)
 
 class NeuronModelFilter(BaseModel):
@@ -1741,8 +1801,6 @@ class SectionInput(SectionInputTrait, BaseModel):
     cm: SpecificCapacitance | None = Field(default=None, description="Specific membrane capacitance (NEURON cm). Unset inherits the model-wide default, then NEURON's built-in 1 µF/cm².")
     coords: list[CoordInput] | None = Field(default=None, description="The 3D coordinates (NEURON pt3d) describing the section's geometry. Required if length is not provided; when supplied they take precedence over length/diam. At least two points are needed to define a cable.")
     parent: ConnectionInput | None = Field(default=None, description="The connection to this section's parent section. None for the root section of the cell.")
-    trainables: Annotated[list['SectionTrainableInput'] | None, GraphQLDefault('[]')] = Field(default=None, description='The values a fit may change: length or diameter of a stylized section (not coords), or its own ra or cm.')
-    'The values a fit may change: length or diameter of a stylized section (not coords), or its own ra or cm.\nDefault: []'
     model_config = ConfigDict(extra='forbid', validate_assignment=True)
 
 class SectionParamMapInput(BaseModel):
@@ -1751,15 +1809,6 @@ class SectionParamMapInput(BaseModel):
     mechanism: str = Field(description='The governing mechanism')
     distribution: DistributionInput = Field(description='How the parameter is distributed along the section (uniform by default).')
     description: str | None = Field(default=None, description='Description of the parameter')
-    trainable: Annotated[bool | None, GraphQLDefault('False')] = Field(default=None, description='Whether a fit may change this parameter (a linear one: both ends, within the same bounds).')
-    'Whether a fit may change this parameter (a linear one: both ends, within the same bounds).\nDefault: False'
-    bounds: BoundsInput | None = Field(default=None, description='The range a fit keeps it in. Required when trainable.')
-    model_config = ConfigDict(extra='forbid', validate_assignment=True)
-
-class SectionTrainableInput(BaseModel):
-    """A section value a fit may change. A trained length or diameter keeps the segment count as built."""
-    field: SectionField = Field(description='Which value is trainable.')
-    bounds: BoundsInput = Field(description='The range a fit keeps it in.')
     model_config = ConfigDict(extra='forbid', validate_assignment=True)
 
 class SelectorInput(BaseModel):
@@ -2510,6 +2559,50 @@ class FileLink(ElektroFetchable, BaseModel):
         name = 'FileLink'
         type = 'FileLink'
 
+class FreeValueBounds(BaseModel):
+    """The range a fit keeps a value in."""
+    typename: Literal['Bounds'] = Field(alias='__typename', default='Bounds', exclude=True)
+    lower: GenericQuantity
+    'The lower bound.'
+    upper: GenericQuantity
+    'The upper bound.'
+    transform: BoundsTransform
+    'The space the parameter is optimized in.'
+
+class FreeValue(ElektroFetchable, BaseModel):
+    """One config value a fit may change"""
+    typename: Literal['FreeValue'] = Field(alias='__typename', default='FreeValue', exclude=True)
+    kind: FitTargetKind
+    'Which kind of value it is.'
+    cell: str | None = Field(default=None)
+    'The cell.'
+    compartment: str | None = Field(default=None)
+    'The compartment.'
+    mechanism: str | None = Field(default=None)
+    'The mechanism.'
+    param: str | None = Field(default=None)
+    "The mechanism's parameter."
+    end: LinearEnd | None = Field(default=None)
+    'The end of a linear distribution.'
+    section: str | None = Field(default=None)
+    'The section.'
+    section_field: SectionField | None = Field(default=None, alias='sectionField')
+    'Which value of the section.'
+    model_field: ModelField | None = Field(default=None, alias='modelField')
+    'Which model-wide value.'
+    ion: str | None = Field(default=None)
+    'The ion species.'
+    ion_field: IonField | None = Field(default=None, alias='ionField')
+    'Which value of the ion.'
+    bounds: FreeValueBounds
+    'The range a fit keeps it in.'
+
+    class Meta:
+        """Meta class for FreeValue"""
+        document = 'fragment FreeValue on FreeValue {\n  kind\n  cell\n  compartment\n  mechanism\n  param\n  end\n  section\n  sectionField\n  modelField\n  ion\n  ionField\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}'
+        name = 'FreeValue'
+        type = 'FreeValue'
+
 class FolderParent(BaseModel):
     """A folder is a collection of the things elektro stores. It mimics a folder in a file system and is the top-level container for organising data."""
     __identifier__: ClassVar[Literal['@elektro/folder']] = '@elektro/folder'
@@ -2638,24 +2731,6 @@ class SectionParent(BaseModel):
     child_end: float = Field(alias='childEnd')
     'Which end of this section attaches to the parent: 0 (default) or 1.'
 
-class SectionTrainablesBounds(BaseModel):
-    """The range a trainable parameter is fitted in."""
-    typename: Literal['Bounds'] = Field(alias='__typename', default='Bounds', exclude=True)
-    lower: GenericQuantity
-    'The lower bound.'
-    upper: GenericQuantity
-    'The upper bound.'
-    transform: BoundsTransform
-    'The space the parameter is optimized in.'
-
-class SectionTrainables(BaseModel):
-    """A section value a fit may change. A trained length or diameter keeps the segment count as built."""
-    typename: Literal['SectionTrainable'] = Field(alias='__typename', default='SectionTrainable', exclude=True)
-    field: SectionField
-    'Which value is trainable.'
-    bounds: SectionTrainablesBounds
-    'The range a fit keeps it in.'
-
 class Section(ElektroFetchable, BaseModel):
     """Represents a section of a cell's morphology, the basic structural unit of the topology."""
     typename: Literal['Section'] = Field(alias='__typename', default='Section', exclude=True)
@@ -2679,12 +2754,10 @@ class Section(ElektroFetchable, BaseModel):
     "Specific membrane capacitance (NEURON cm). Unset inherits the model-wide default, then NEURON's built-in 1 µF/cm²."
     parent: SectionParent | None = Field(default=None)
     "The connection to this section's parent section. None for the root section of the cell."
-    trainables: list[SectionTrainables]
-    'The values a fit may change.'
 
     class Meta:
         """Meta class for Section"""
-        document = 'fragment Section on Section {\n  id\n  length\n  diam\n  coords {\n    x\n    y\n    z\n    __typename\n  }\n  category\n  nseg\n  dLambda\n  ra\n  cm\n  parent {\n    parent\n    parentLocation\n    childEnd\n    __typename\n  }\n  trainables {\n    field\n    bounds {\n      lower\n      upper\n      transform\n      __typename\n    }\n    __typename\n  }\n  __typename\n}'
+        document = 'fragment Section on Section {\n  id\n  length\n  diam\n  coords {\n    x\n    y\n    z\n    __typename\n  }\n  category\n  nseg\n  dLambda\n  ra\n  cm\n  parent {\n    parent\n    parentLocation\n    childEnd\n    __typename\n  }\n  __typename\n}'
         name = 'Section'
         type = 'Section'
 
@@ -2702,16 +2775,6 @@ class SectionParamMapDistribution(BaseModel):
     expression: str | None = Field(default=None)
     "An expression in `x` (normalized position) and `d` (path distance) (required for 'expression')."
 
-class SectionParamMapBounds(BaseModel):
-    """The range a trainable parameter is fitted in."""
-    typename: Literal['Bounds'] = Field(alias='__typename', default='Bounds', exclude=True)
-    lower: GenericQuantity
-    'The lower bound.'
-    upper: GenericQuantity
-    'The upper bound.'
-    transform: BoundsTransform
-    'The space the parameter is optimized in.'
-
 class SectionParamMap(ElektroFetchable, BaseModel):
     """Represents a section parameter mapping for a biophysics model. (this will be set on the mechanisms of the compartments of the model)"""
     typename: Literal['SectionParamMap'] = Field(alias='__typename', default='SectionParamMap', exclude=True)
@@ -2723,34 +2786,12 @@ class SectionParamMap(ElektroFetchable, BaseModel):
     'How the parameter is distributed along the section (uniform by default).'
     description: str | None = Field(default=None)
     'Description of the parameter'
-    trainable: bool
-    'Whether a fit may change it.'
-    bounds: SectionParamMapBounds | None = Field(default=None)
-    'The range a fit keeps it in.'
 
     class Meta:
         """Meta class for SectionParamMap"""
-        document = 'fragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  trainable\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}'
+        document = 'fragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  __typename\n}'
         name = 'SectionParamMap'
         type = 'SectionParamMap'
-
-class IonTrainablesBounds(BaseModel):
-    """The range a trainable parameter is fitted in."""
-    typename: Literal['Bounds'] = Field(alias='__typename', default='Bounds', exclude=True)
-    lower: GenericQuantity
-    'The lower bound.'
-    upper: GenericQuantity
-    'The upper bound.'
-    transform: BoundsTransform
-    'The space the parameter is optimized in.'
-
-class IonTrainables(BaseModel):
-    """An ion value a fit may change."""
-    typename: Literal['IonTrainable'] = Field(alias='__typename', default='IonTrainable', exclude=True)
-    field: IonField
-    'Which value is trainable.'
-    bounds: IonTrainablesBounds
-    'The range a fit keeps it in.'
 
 class Ion(ElektroFetchable, BaseModel):
     """Represents an ion species' intrinsic properties on a compartment (NEURON per-section ion settings, e.g. ena/nai/nao)."""
@@ -2765,24 +2806,12 @@ class Ion(ElektroFetchable, BaseModel):
     'The intracellular concentration for this ion (NEURON <ion>i, e.g. nai).'
     external_concentration: Concentration | None = Field(default=None, alias='externalConcentration')
     'The extracellular concentration for this ion (NEURON <ion>o, e.g. nao).'
-    trainables: list[IonTrainables]
-    'The values a fit may change.'
 
     class Meta:
         """Meta class for Ion"""
-        document = 'fragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  trainables {\n    field\n    bounds {\n      lower\n      upper\n      transform\n      __typename\n    }\n    __typename\n  }\n  __typename\n}'
+        document = 'fragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  __typename\n}'
         name = 'Ion'
         type = 'Ion'
-
-class MechanismParamBounds(BaseModel):
-    """The range a trainable parameter is fitted in."""
-    typename: Literal['Bounds'] = Field(alias='__typename', default='Bounds', exclude=True)
-    lower: GenericQuantity
-    'The lower bound.'
-    upper: GenericQuantity
-    'The upper bound.'
-    transform: BoundsTransform
-    'The space the parameter is optimized in.'
 
 class MechanismParam(ElektroFetchable, BaseModel):
     """A mechanism parameter set for every instance of the mechanism in the model."""
@@ -2793,14 +2822,10 @@ class MechanismParam(ElektroFetchable, BaseModel):
     'The name of the parameter.'
     value: GenericQuantity
     'The value, as a unit-bearing quantity.'
-    trainable: bool
-    'Whether a fit may change it.'
-    bounds: MechanismParamBounds | None = Field(default=None)
-    'The range a fit keeps it in.'
 
     class Meta:
         """Meta class for MechanismParam"""
-        document = 'fragment MechanismParam on MechanismParam {\n  mechanism\n  param\n  value\n  trainable\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}'
+        document = 'fragment MechanismParam on MechanismParam {\n  mechanism\n  param\n  value\n  __typename\n}'
         name = 'MechanismParam'
         type = 'MechanismParam'
 
@@ -3088,6 +3113,38 @@ class CoordinateSystem(CoordinateSystemTrait, ElektroFetchable, BaseModel):
         name = 'CoordinateSystem'
         type = 'CoordinateSystem'
 
+class FitSpecNeuronModel(BaseModel):
+    """No documentation"""
+    __identifier__: ClassVar[Literal['@elektro/neuronmodel']] = '@elektro/neuronmodel'
+    typename: Literal['NeuronModel'] = Field(alias='__typename', default='NeuronModel', exclude=True)
+    id: ID
+
+class FitSpecCoordinateSystem(CoordinateSystemTrait, BaseModel):
+    """A named coordinate space: a node in the transformation graph. Its axes are ordered, and that order is the order of the array's dimensions"""
+    typename: Literal['CoordinateSystem'] = Field(alias='__typename', default='CoordinateSystem', exclude=True)
+    id: ID
+
+class FitSpec(ElektroFetchable, BaseModel):
+    """Which values of a neuron model a fit may change, and the bounds it keeps each in. The model stays one set of values; a fitted model derives from its parent, its target and this spec"""
+    typename: Literal['FitSpec'] = Field(alias='__typename', default='FitSpec', exclude=True)
+    id: ID
+    name: str
+    description: str | None = Field(default=None)
+    hash: str
+    "sha256 of the model's hash and the free values"
+    neuron_model: FitSpecNeuronModel = Field(alias='neuronModel')
+    'The model whose values it frees'
+    coordinate_system: FitSpecCoordinateSystem = Field(alias='coordinateSystem')
+    "The space this spec owns, so a fitted model's lineage can name it"
+    free: list[FreeValue]
+    "The free values, in the order of a fit's value vector"
+
+    class Meta:
+        """Meta class for FitSpec"""
+        document = 'fragment FreeValue on FreeValue {\n  kind\n  cell\n  compartment\n  mechanism\n  param\n  end\n  section\n  sectionField\n  modelField\n  ion\n  ionField\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment FitSpec on FitSpec {\n  id\n  name\n  description\n  hash\n  neuronModel {\n    id\n    __typename\n  }\n  coordinateSystem {\n    id\n    __typename\n  }\n  free {\n    ...FreeValue\n    __typename\n  }\n  __typename\n}'
+        name = 'FitSpec'
+        type = 'FitSpec'
+
 class Compartment(CompartmentTrait, ElektroFetchable, BaseModel):
     """Represents a compartment in a biophysics model."""
     typename: Literal['Compartment'] = Field(alias='__typename', default='Compartment', exclude=True)
@@ -3102,7 +3159,7 @@ class Compartment(CompartmentTrait, ElektroFetchable, BaseModel):
 
     class Meta:
         """Meta class for Compartment"""
-        document = 'fragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  trainables {\n    field\n    bounds {\n      lower\n      upper\n      transform\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  trainable\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment Compartment on Compartment {\n  id\n  mechanisms\n  ions {\n    ...Ion\n    __typename\n  }\n  sectionParams {\n    ...SectionParamMap\n    __typename\n  }\n  __typename\n}'
+        document = 'fragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  __typename\n}\n\nfragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  __typename\n}\n\nfragment Compartment on Compartment {\n  id\n  mechanisms\n  ions {\n    ...Ion\n    __typename\n  }\n  sectionParams {\n    ...SectionParamMap\n    __typename\n  }\n  __typename\n}'
         name = 'Compartment'
         type = 'Compartment'
 
@@ -3603,7 +3660,7 @@ class Cell(ElektroFetchable, BaseModel):
 
     class Meta:
         """Meta class for Cell"""
-        document = 'fragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  trainables {\n    field\n    bounds {\n      lower\n      upper\n      transform\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  trainable\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment Compartment on Compartment {\n  id\n  mechanisms\n  ions {\n    ...Ion\n    __typename\n  }\n  sectionParams {\n    ...SectionParamMap\n    __typename\n  }\n  __typename\n}\n\nfragment Section on Section {\n  id\n  length\n  diam\n  coords {\n    x\n    y\n    z\n    __typename\n  }\n  category\n  nseg\n  dLambda\n  ra\n  cm\n  parent {\n    parent\n    parentLocation\n    childEnd\n    __typename\n  }\n  trainables {\n    field\n    bounds {\n      lower\n      upper\n      transform\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment Cell on Cell {\n  id\n  biophysics {\n    compartments {\n      ...Compartment\n      __typename\n    }\n    __typename\n  }\n  topology {\n    sections {\n      ...Section\n      __typename\n    }\n    __typename\n  }\n  __typename\n}'
+        document = 'fragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  __typename\n}\n\nfragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  __typename\n}\n\nfragment Compartment on Compartment {\n  id\n  mechanisms\n  ions {\n    ...Ion\n    __typename\n  }\n  sectionParams {\n    ...SectionParamMap\n    __typename\n  }\n  __typename\n}\n\nfragment Section on Section {\n  id\n  length\n  diam\n  coords {\n    x\n    y\n    z\n    __typename\n  }\n  category\n  nseg\n  dLambda\n  ra\n  cm\n  parent {\n    parent\n    parentLocation\n    childEnd\n    __typename\n  }\n  __typename\n}\n\nfragment Cell on Cell {\n  id\n  biophysics {\n    compartments {\n      ...Compartment\n      __typename\n    }\n    __typename\n  }\n  topology {\n    sections {\n      ...Section\n      __typename\n    }\n    __typename\n  }\n  __typename\n}'
         name = 'Cell'
         type = 'Cell'
 
@@ -3757,24 +3814,6 @@ class NeuronModelConfigMechanisms(BaseModel):
     hash: str
     'The definition hash of the mechanism.'
 
-class NeuronModelConfigTrainablesBounds(BaseModel):
-    """The range a trainable parameter is fitted in."""
-    typename: Literal['Bounds'] = Field(alias='__typename', default='Bounds', exclude=True)
-    lower: GenericQuantity
-    'The lower bound.'
-    upper: GenericQuantity
-    'The upper bound.'
-    transform: BoundsTransform
-    'The space the parameter is optimized in.'
-
-class NeuronModelConfigTrainables(BaseModel):
-    """A model-wide value a fit may change."""
-    typename: Literal['ModelTrainable'] = Field(alias='__typename', default='ModelTrainable', exclude=True)
-    field: ModelField
-    'Which value is trainable.'
-    bounds: NeuronModelConfigTrainablesBounds
-    'The range a fit keeps it in.'
-
 class NeuronModelConfig(ModelConfigTrait, BaseModel):
     """Represents the configuration for the model."""
     typename: Literal['ModelConfig'] = Field(alias='__typename', default='ModelConfig', exclude=True)
@@ -3796,8 +3835,6 @@ class NeuronModelConfig(ModelConfigTrait, BaseModel):
     'Where stimuli are played into the model.'
     mechanism_params: list[MechanismParam] = Field(alias='mechanismParams')
     'Mechanism parameters set for every instance of the mechanism in the model.'
-    trainables: list[NeuronModelConfigTrainables]
-    'The model-wide values a fit may change.'
 
 class NeuronModel(ElektroFetchable, BaseModel):
     """No documentation"""
@@ -3811,7 +3848,7 @@ class NeuronModel(ElektroFetchable, BaseModel):
 
     class Meta:
         """Meta class for NeuronModel"""
-        document = 'fragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  trainable\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment Compartment on Compartment {\n  id\n  mechanisms\n  ions {\n    ...Ion\n    __typename\n  }\n  sectionParams {\n    ...SectionParamMap\n    __typename\n  }\n  __typename\n}\n\nfragment Section on Section {\n  id\n  length\n  diam\n  coords {\n    x\n    y\n    z\n    __typename\n  }\n  category\n  nseg\n  dLambda\n  ra\n  cm\n  parent {\n    parent\n    parentLocation\n    childEnd\n    __typename\n  }\n  trainables {\n    field\n    bounds {\n      lower\n      upper\n      transform\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment Cell on Cell {\n  id\n  biophysics {\n    compartments {\n      ...Compartment\n      __typename\n    }\n    __typename\n  }\n  topology {\n    sections {\n      ...Section\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment InputPort on InputPort {\n  id\n  kind\n  cell\n  location\n  position\n  __typename\n}\n\nfragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  trainables {\n    field\n    bounds {\n      lower\n      upper\n      transform\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment Mechanism on Mechanism {\n  id\n  name\n  description\n  hash\n  definition\n  states\n  exposures\n  parameters {\n    name\n    dimension\n    unit\n    default\n    __typename\n  }\n  ions {\n    species\n    valence\n    reads\n    writesCurrent\n    concentrationState\n    __typename\n  }\n  __typename\n}\n\nfragment MechanismParam on MechanismParam {\n  mechanism\n  param\n  value\n  trainable\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment NeuronModel on NeuronModel {\n  id\n  name\n  mechanisms {\n    ...Mechanism\n    __typename\n  }\n  config {\n    vInit\n    temperature\n    ra\n    cm\n    cells {\n      ...Cell\n      __typename\n    }\n    ions {\n      ...Ion\n      __typename\n    }\n    mechanisms {\n      name\n      hash\n      __typename\n    }\n    inputs {\n      ...InputPort\n      __typename\n    }\n    mechanismParams {\n      ...MechanismParam\n      __typename\n    }\n    trainables {\n      field\n      bounds {\n        lower\n        upper\n        transform\n        __typename\n      }\n      __typename\n    }\n    __typename\n  }\n  __typename\n}'
+        document = 'fragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  __typename\n}\n\nfragment Compartment on Compartment {\n  id\n  mechanisms\n  ions {\n    ...Ion\n    __typename\n  }\n  sectionParams {\n    ...SectionParamMap\n    __typename\n  }\n  __typename\n}\n\nfragment Section on Section {\n  id\n  length\n  diam\n  coords {\n    x\n    y\n    z\n    __typename\n  }\n  category\n  nseg\n  dLambda\n  ra\n  cm\n  parent {\n    parent\n    parentLocation\n    childEnd\n    __typename\n  }\n  __typename\n}\n\nfragment Cell on Cell {\n  id\n  biophysics {\n    compartments {\n      ...Compartment\n      __typename\n    }\n    __typename\n  }\n  topology {\n    sections {\n      ...Section\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment InputPort on InputPort {\n  id\n  kind\n  cell\n  location\n  position\n  __typename\n}\n\nfragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  __typename\n}\n\nfragment Mechanism on Mechanism {\n  id\n  name\n  description\n  hash\n  definition\n  states\n  exposures\n  parameters {\n    name\n    dimension\n    unit\n    default\n    __typename\n  }\n  ions {\n    species\n    valence\n    reads\n    writesCurrent\n    concentrationState\n    __typename\n  }\n  __typename\n}\n\nfragment MechanismParam on MechanismParam {\n  mechanism\n  param\n  value\n  __typename\n}\n\nfragment NeuronModel on NeuronModel {\n  id\n  name\n  mechanisms {\n    ...Mechanism\n    __typename\n  }\n  config {\n    vInit\n    temperature\n    ra\n    cm\n    cells {\n      ...Cell\n      __typename\n    }\n    ions {\n      ...Ion\n      __typename\n    }\n    mechanisms {\n      name\n      hash\n      __typename\n    }\n    inputs {\n      ...InputPort\n      __typename\n    }\n    mechanismParams {\n      ...MechanismParam\n      __typename\n    }\n    __typename\n  }\n  __typename\n}'
         name = 'NeuronModel'
         type = 'NeuronModel'
 
@@ -4501,6 +4538,32 @@ class UnlinkFileMutation(BaseModel):
         """Meta class for UnlinkFile """
         document = 'mutation UnlinkFile($input: UnlinkFileInput!) {\n  unlinkFile(input: $input)\n}'
 
+class CreateFitSpecMutation(BaseModel):
+    """No documentation found for this operation."""
+    create_fit_spec: FitSpec = Field(alias='createFitSpec')
+    'Say which values of a neuron model a fit may change, each within bounds. Idempotent: the same values of the same model return the existing spec'
+
+    class Arguments(BaseModel):
+        """Arguments for CreateFitSpec """
+        input: CreateFitSpecInput
+
+    class Meta:
+        """Meta class for CreateFitSpec """
+        document = 'fragment FreeValue on FreeValue {\n  kind\n  cell\n  compartment\n  mechanism\n  param\n  end\n  section\n  sectionField\n  modelField\n  ion\n  ionField\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment FitSpec on FitSpec {\n  id\n  name\n  description\n  hash\n  neuronModel {\n    id\n    __typename\n  }\n  coordinateSystem {\n    id\n    __typename\n  }\n  free {\n    ...FreeValue\n    __typename\n  }\n  __typename\n}\n\nmutation CreateFitSpec($input: CreateFitSpecInput!) {\n  createFitSpec(input: $input) {\n    ...FitSpec\n    __typename\n  }\n}'
+
+class DeleteFitSpecMutation(BaseModel):
+    """No documentation found for this operation."""
+    delete_fit_spec: ID = Field(alias='deleteFitSpec')
+    'Delete a fit spec'
+
+    class Arguments(BaseModel):
+        """Arguments for DeleteFitSpec """
+        input: DeleteInput
+
+    class Meta:
+        """Meta class for DeleteFitSpec """
+        document = 'mutation DeleteFitSpec($input: DeleteInput!) {\n  deleteFitSpec(input: $input)\n}'
+
 class CreateFolderMutation(BaseModel):
     """No documentation found for this operation."""
     create_folder: Folder = Field(alias='createFolder')
@@ -4852,7 +4915,7 @@ class CreateNeuronmodelMutation(BaseModel):
 
     class Meta:
         """Meta class for CreateNeuronmodel """
-        document = 'fragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  trainable\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment Compartment on Compartment {\n  id\n  mechanisms\n  ions {\n    ...Ion\n    __typename\n  }\n  sectionParams {\n    ...SectionParamMap\n    __typename\n  }\n  __typename\n}\n\nfragment Section on Section {\n  id\n  length\n  diam\n  coords {\n    x\n    y\n    z\n    __typename\n  }\n  category\n  nseg\n  dLambda\n  ra\n  cm\n  parent {\n    parent\n    parentLocation\n    childEnd\n    __typename\n  }\n  trainables {\n    field\n    bounds {\n      lower\n      upper\n      transform\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment Cell on Cell {\n  id\n  biophysics {\n    compartments {\n      ...Compartment\n      __typename\n    }\n    __typename\n  }\n  topology {\n    sections {\n      ...Section\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment InputPort on InputPort {\n  id\n  kind\n  cell\n  location\n  position\n  __typename\n}\n\nfragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  trainables {\n    field\n    bounds {\n      lower\n      upper\n      transform\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment Mechanism on Mechanism {\n  id\n  name\n  description\n  hash\n  definition\n  states\n  exposures\n  parameters {\n    name\n    dimension\n    unit\n    default\n    __typename\n  }\n  ions {\n    species\n    valence\n    reads\n    writesCurrent\n    concentrationState\n    __typename\n  }\n  __typename\n}\n\nfragment MechanismParam on MechanismParam {\n  mechanism\n  param\n  value\n  trainable\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment NeuronModel on NeuronModel {\n  id\n  name\n  mechanisms {\n    ...Mechanism\n    __typename\n  }\n  config {\n    vInit\n    temperature\n    ra\n    cm\n    cells {\n      ...Cell\n      __typename\n    }\n    ions {\n      ...Ion\n      __typename\n    }\n    mechanisms {\n      name\n      hash\n      __typename\n    }\n    inputs {\n      ...InputPort\n      __typename\n    }\n    mechanismParams {\n      ...MechanismParam\n      __typename\n    }\n    trainables {\n      field\n      bounds {\n        lower\n        upper\n        transform\n        __typename\n      }\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nmutation CreateNeuronmodel($input: CreateNeuronModelInput!) {\n  createNeuronModel(input: $input) {\n    ...NeuronModel\n    __typename\n  }\n}'
+        document = 'fragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  __typename\n}\n\nfragment Compartment on Compartment {\n  id\n  mechanisms\n  ions {\n    ...Ion\n    __typename\n  }\n  sectionParams {\n    ...SectionParamMap\n    __typename\n  }\n  __typename\n}\n\nfragment Section on Section {\n  id\n  length\n  diam\n  coords {\n    x\n    y\n    z\n    __typename\n  }\n  category\n  nseg\n  dLambda\n  ra\n  cm\n  parent {\n    parent\n    parentLocation\n    childEnd\n    __typename\n  }\n  __typename\n}\n\nfragment Cell on Cell {\n  id\n  biophysics {\n    compartments {\n      ...Compartment\n      __typename\n    }\n    __typename\n  }\n  topology {\n    sections {\n      ...Section\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment InputPort on InputPort {\n  id\n  kind\n  cell\n  location\n  position\n  __typename\n}\n\nfragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  __typename\n}\n\nfragment Mechanism on Mechanism {\n  id\n  name\n  description\n  hash\n  definition\n  states\n  exposures\n  parameters {\n    name\n    dimension\n    unit\n    default\n    __typename\n  }\n  ions {\n    species\n    valence\n    reads\n    writesCurrent\n    concentrationState\n    __typename\n  }\n  __typename\n}\n\nfragment MechanismParam on MechanismParam {\n  mechanism\n  param\n  value\n  __typename\n}\n\nfragment NeuronModel on NeuronModel {\n  id\n  name\n  mechanisms {\n    ...Mechanism\n    __typename\n  }\n  config {\n    vInit\n    temperature\n    ra\n    cm\n    cells {\n      ...Cell\n      __typename\n    }\n    ions {\n      ...Ion\n      __typename\n    }\n    mechanisms {\n      name\n      hash\n      __typename\n    }\n    inputs {\n      ...InputPort\n      __typename\n    }\n    mechanismParams {\n      ...MechanismParam\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nmutation CreateNeuronmodel($input: CreateNeuronModelInput!) {\n  createNeuronModel(input: $input) {\n    ...NeuronModel\n    __typename\n  }\n}'
 
 class CreateSessionMutation(BaseModel):
     """ lookup) each: a recording session, or one run of a neuron model -- a run is its
@@ -5460,6 +5523,33 @@ class SearchFilesQuery(BaseModel):
         """Meta class for SearchFiles """
         document = 'query SearchFiles($search: String, $values: [ID!], $offset: Int, $limit: Int) {\n  options: files(\n    filters: {search: $search, ids: $values}\n    pagination: {offset: $offset, limit: $limit}\n  ) {\n    value: id\n    label: name\n    __typename\n  }\n}'
 
+class GetFitSpecQuery(BaseModel):
+    """No documentation found for this operation."""
+    fit_spec: FitSpec = Field(alias='fitSpec')
+    'Get one fit spec'
+
+    class Arguments(BaseModel):
+        """Arguments for GetFitSpec """
+        id: ID
+
+    class Meta:
+        """Meta class for GetFitSpec """
+        document = 'fragment FreeValue on FreeValue {\n  kind\n  cell\n  compartment\n  mechanism\n  param\n  end\n  section\n  sectionField\n  modelField\n  ion\n  ionField\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment FitSpec on FitSpec {\n  id\n  name\n  description\n  hash\n  neuronModel {\n    id\n    __typename\n  }\n  coordinateSystem {\n    id\n    __typename\n  }\n  free {\n    ...FreeValue\n    __typename\n  }\n  __typename\n}\n\nquery GetFitSpec($id: ID!) {\n  fitSpec(id: $id) {\n    ...FitSpec\n    __typename\n  }\n}'
+
+class ListFitSpecsQuery(BaseModel):
+    """No documentation found for this operation."""
+    fit_specs: list[FitSpec] = Field(alias='fitSpecs')
+    'List fit specs: which values of a model a fit may change'
+
+    class Arguments(BaseModel):
+        """Arguments for ListFitSpecs """
+        filter: FitSpecFilter | None = Field(default=None)
+        pagination: OffsetPaginationInput | None = Field(default=None)
+
+    class Meta:
+        """Meta class for ListFitSpecs """
+        document = 'fragment FreeValue on FreeValue {\n  kind\n  cell\n  compartment\n  mechanism\n  param\n  end\n  section\n  sectionField\n  modelField\n  ion\n  ionField\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment FitSpec on FitSpec {\n  id\n  name\n  description\n  hash\n  neuronModel {\n    id\n    __typename\n  }\n  coordinateSystem {\n    id\n    __typename\n  }\n  free {\n    ...FreeValue\n    __typename\n  }\n  __typename\n}\n\nquery ListFitSpecs($filter: FitSpecFilter, $pagination: OffsetPaginationInput) {\n  fitSpecs(filters: $filter, pagination: $pagination) {\n    ...FitSpec\n    __typename\n  }\n}'
+
 class GetFolderQuery(BaseModel):
     """No documentation found for this operation."""
     folder: Folder
@@ -5709,7 +5799,7 @@ class GetNeuronModelQuery(BaseModel):
 
     class Meta:
         """Meta class for GetNeuronModel """
-        document = 'fragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  trainable\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment Compartment on Compartment {\n  id\n  mechanisms\n  ions {\n    ...Ion\n    __typename\n  }\n  sectionParams {\n    ...SectionParamMap\n    __typename\n  }\n  __typename\n}\n\nfragment Section on Section {\n  id\n  length\n  diam\n  coords {\n    x\n    y\n    z\n    __typename\n  }\n  category\n  nseg\n  dLambda\n  ra\n  cm\n  parent {\n    parent\n    parentLocation\n    childEnd\n    __typename\n  }\n  trainables {\n    field\n    bounds {\n      lower\n      upper\n      transform\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment Cell on Cell {\n  id\n  biophysics {\n    compartments {\n      ...Compartment\n      __typename\n    }\n    __typename\n  }\n  topology {\n    sections {\n      ...Section\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment InputPort on InputPort {\n  id\n  kind\n  cell\n  location\n  position\n  __typename\n}\n\nfragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  trainables {\n    field\n    bounds {\n      lower\n      upper\n      transform\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment Mechanism on Mechanism {\n  id\n  name\n  description\n  hash\n  definition\n  states\n  exposures\n  parameters {\n    name\n    dimension\n    unit\n    default\n    __typename\n  }\n  ions {\n    species\n    valence\n    reads\n    writesCurrent\n    concentrationState\n    __typename\n  }\n  __typename\n}\n\nfragment MechanismParam on MechanismParam {\n  mechanism\n  param\n  value\n  trainable\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment NeuronModel on NeuronModel {\n  id\n  name\n  mechanisms {\n    ...Mechanism\n    __typename\n  }\n  config {\n    vInit\n    temperature\n    ra\n    cm\n    cells {\n      ...Cell\n      __typename\n    }\n    ions {\n      ...Ion\n      __typename\n    }\n    mechanisms {\n      name\n      hash\n      __typename\n    }\n    inputs {\n      ...InputPort\n      __typename\n    }\n    mechanismParams {\n      ...MechanismParam\n      __typename\n    }\n    trainables {\n      field\n      bounds {\n        lower\n        upper\n        transform\n        __typename\n      }\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nquery GetNeuronModel($id: ID!) {\n  neuronModel(id: $id) {\n    ...NeuronModel\n    __typename\n  }\n}'
+        document = 'fragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  __typename\n}\n\nfragment Compartment on Compartment {\n  id\n  mechanisms\n  ions {\n    ...Ion\n    __typename\n  }\n  sectionParams {\n    ...SectionParamMap\n    __typename\n  }\n  __typename\n}\n\nfragment Section on Section {\n  id\n  length\n  diam\n  coords {\n    x\n    y\n    z\n    __typename\n  }\n  category\n  nseg\n  dLambda\n  ra\n  cm\n  parent {\n    parent\n    parentLocation\n    childEnd\n    __typename\n  }\n  __typename\n}\n\nfragment Cell on Cell {\n  id\n  biophysics {\n    compartments {\n      ...Compartment\n      __typename\n    }\n    __typename\n  }\n  topology {\n    sections {\n      ...Section\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment InputPort on InputPort {\n  id\n  kind\n  cell\n  location\n  position\n  __typename\n}\n\nfragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  __typename\n}\n\nfragment Mechanism on Mechanism {\n  id\n  name\n  description\n  hash\n  definition\n  states\n  exposures\n  parameters {\n    name\n    dimension\n    unit\n    default\n    __typename\n  }\n  ions {\n    species\n    valence\n    reads\n    writesCurrent\n    concentrationState\n    __typename\n  }\n  __typename\n}\n\nfragment MechanismParam on MechanismParam {\n  mechanism\n  param\n  value\n  __typename\n}\n\nfragment NeuronModel on NeuronModel {\n  id\n  name\n  mechanisms {\n    ...Mechanism\n    __typename\n  }\n  config {\n    vInit\n    temperature\n    ra\n    cm\n    cells {\n      ...Cell\n      __typename\n    }\n    ions {\n      ...Ion\n      __typename\n    }\n    mechanisms {\n      name\n      hash\n      __typename\n    }\n    inputs {\n      ...InputPort\n      __typename\n    }\n    mechanismParams {\n      ...MechanismParam\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nquery GetNeuronModel($id: ID!) {\n  neuronModel(id: $id) {\n    ...NeuronModel\n    __typename\n  }\n}'
 
 class SearchNeuronModelsQueryOptions(BaseModel):
     """No documentation"""
@@ -5742,7 +5832,7 @@ class ListNeuronModelsQuery(BaseModel):
 
     class Meta:
         """Meta class for ListNeuronModels """
-        document = 'fragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  trainable\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment Compartment on Compartment {\n  id\n  mechanisms\n  ions {\n    ...Ion\n    __typename\n  }\n  sectionParams {\n    ...SectionParamMap\n    __typename\n  }\n  __typename\n}\n\nfragment Section on Section {\n  id\n  length\n  diam\n  coords {\n    x\n    y\n    z\n    __typename\n  }\n  category\n  nseg\n  dLambda\n  ra\n  cm\n  parent {\n    parent\n    parentLocation\n    childEnd\n    __typename\n  }\n  trainables {\n    field\n    bounds {\n      lower\n      upper\n      transform\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment Cell on Cell {\n  id\n  biophysics {\n    compartments {\n      ...Compartment\n      __typename\n    }\n    __typename\n  }\n  topology {\n    sections {\n      ...Section\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment InputPort on InputPort {\n  id\n  kind\n  cell\n  location\n  position\n  __typename\n}\n\nfragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  trainables {\n    field\n    bounds {\n      lower\n      upper\n      transform\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment Mechanism on Mechanism {\n  id\n  name\n  description\n  hash\n  definition\n  states\n  exposures\n  parameters {\n    name\n    dimension\n    unit\n    default\n    __typename\n  }\n  ions {\n    species\n    valence\n    reads\n    writesCurrent\n    concentrationState\n    __typename\n  }\n  __typename\n}\n\nfragment MechanismParam on MechanismParam {\n  mechanism\n  param\n  value\n  trainable\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment NeuronModel on NeuronModel {\n  id\n  name\n  mechanisms {\n    ...Mechanism\n    __typename\n  }\n  config {\n    vInit\n    temperature\n    ra\n    cm\n    cells {\n      ...Cell\n      __typename\n    }\n    ions {\n      ...Ion\n      __typename\n    }\n    mechanisms {\n      name\n      hash\n      __typename\n    }\n    inputs {\n      ...InputPort\n      __typename\n    }\n    mechanismParams {\n      ...MechanismParam\n      __typename\n    }\n    trainables {\n      field\n      bounds {\n        lower\n        upper\n        transform\n        __typename\n      }\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nquery ListNeuronModels($filter: NeuronModelFilter, $pagination: OffsetPaginationInput) {\n  neuronModels(filters: $filter, pagination: $pagination) {\n    ...NeuronModel\n    __typename\n  }\n}'
+        document = 'fragment SectionParamMap on SectionParamMap {\n  param\n  mechanism\n  distribution {\n    kind\n    value\n    proximalValue\n    distalValue\n    expression\n    __typename\n  }\n  description\n  __typename\n}\n\nfragment Compartment on Compartment {\n  id\n  mechanisms\n  ions {\n    ...Ion\n    __typename\n  }\n  sectionParams {\n    ...SectionParamMap\n    __typename\n  }\n  __typename\n}\n\nfragment Section on Section {\n  id\n  length\n  diam\n  coords {\n    x\n    y\n    z\n    __typename\n  }\n  category\n  nseg\n  dLambda\n  ra\n  cm\n  parent {\n    parent\n    parentLocation\n    childEnd\n    __typename\n  }\n  __typename\n}\n\nfragment Cell on Cell {\n  id\n  biophysics {\n    compartments {\n      ...Compartment\n      __typename\n    }\n    __typename\n  }\n  topology {\n    sections {\n      ...Section\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nfragment InputPort on InputPort {\n  id\n  kind\n  cell\n  location\n  position\n  __typename\n}\n\nfragment Ion on Ion {\n  ion\n  style\n  reversalPotential\n  internalConcentration\n  externalConcentration\n  __typename\n}\n\nfragment Mechanism on Mechanism {\n  id\n  name\n  description\n  hash\n  definition\n  states\n  exposures\n  parameters {\n    name\n    dimension\n    unit\n    default\n    __typename\n  }\n  ions {\n    species\n    valence\n    reads\n    writesCurrent\n    concentrationState\n    __typename\n  }\n  __typename\n}\n\nfragment MechanismParam on MechanismParam {\n  mechanism\n  param\n  value\n  __typename\n}\n\nfragment NeuronModel on NeuronModel {\n  id\n  name\n  mechanisms {\n    ...Mechanism\n    __typename\n  }\n  config {\n    vInit\n    temperature\n    ra\n    cm\n    cells {\n      ...Cell\n      __typename\n    }\n    ions {\n      ...Ion\n      __typename\n    }\n    mechanisms {\n      name\n      hash\n      __typename\n    }\n    inputs {\n      ...InputPort\n      __typename\n    }\n    mechanismParams {\n      ...MechanismParam\n      __typename\n    }\n    __typename\n  }\n  __typename\n}\n\nquery ListNeuronModels($filter: NeuronModelFilter, $pagination: OffsetPaginationInput) {\n  neuronModels(filters: $filter, pagination: $pagination) {\n    ...NeuronModel\n    __typename\n  }\n}'
 
 class GetNeuronModelSessionsQueryNeuronModelSessions(BaseModel):
     """One session of a neuron model: a clock, and the model's datasets timed onto it -- one run, since a run is its clock"""
@@ -6932,6 +7022,23 @@ Arguments:
         _data['epoch'] = epoch
     return CreateExperimentInput.model_validate(_data)
 
+def create_fit_spec_input(neuron_model: IDCoercible, name: str, free: Iterable[FreeValueInput], description: str | None | UnsetType=UNSET) -> CreateFitSpecInput:
+    """Creates a CreateFitSpecInput
+
+Arguments:
+    neuron_model: The `ID` scalar type represents a unique identifier, often used to refetch an object or as key for a cache. The ID type appears in a JSON response as a String; however, it is not intended to be human-readable. When expected as an input type, any string (such as `"4"`) or integer (such as `4`) input value will be accepted as an ID. (required)
+    name: The `String` scalar type represents textual data, represented as UTF-8 character sequences. The String type is most often used by GraphQL to represent free-form human-readable text. (required)
+    description: The `String` scalar type represents textual data, represented as UTF-8 character sequences. The String type is most often used by GraphQL to represent free-form human-readable text.
+    free: One config value a fit may change: `kind` says which fields name it (required) (list) (required)
+"""
+    _data: dict[str, builtins.object] = {}
+    _data['neuronModel'] = neuron_model
+    _data['name'] = name
+    if description is not UNSET:
+        _data['description'] = description
+    _data['free'] = free
+    return CreateFitSpecInput.model_validate(_data)
+
 def create_folder_input(name: str, parent: IDCoercible | None | UnsetType=UNSET) -> CreateFolderInput:
     """Creates a CreateFolderInput
 
@@ -7437,7 +7544,7 @@ Arguments:
     _data['id'] = id
     return DeleteTransformationInput.model_validate(_data)
 
-def derived_from_input(kind: DerivationSourceKind, lens: IDCoercible | None | UnsetType=UNSET, dataset: IDCoercible | None | UnsetType=UNSET, annotation_collection: IDCoercible | None | UnsetType=UNSET, coordinate_system: IDCoercible | None | UnsetType=UNSET, neuron_model: IDCoercible | None | UnsetType=UNSET, transform: TransformInput | None | UnsetType=UNSET, value_relation: ValueRelation | None | UnsetType=UNSET) -> DerivedFromInput:
+def derived_from_input(kind: DerivationSourceKind, lens: IDCoercible | None | UnsetType=UNSET, dataset: IDCoercible | None | UnsetType=UNSET, annotation_collection: IDCoercible | None | UnsetType=UNSET, coordinate_system: IDCoercible | None | UnsetType=UNSET, neuron_model: IDCoercible | None | UnsetType=UNSET, fit_spec: IDCoercible | None | UnsetType=UNSET, fit: FitInput | None | UnsetType=UNSET, transform: TransformInput | None | UnsetType=UNSET, value_relation: ValueRelation | None | UnsetType=UNSET) -> DerivedFromInput:
     """Creates a DerivedFromInput
 
 Arguments:
@@ -7447,6 +7554,8 @@ Arguments:
     annotation_collection: (ANNOTATION_COLLECTION) The annotation collection this data was computed from
     coordinate_system: (COORDINATE_SYSTEM) The space this data was computed from, when the source is a space rather than a container
     neuron_model: (NEURON_MODEL) The neuron model this data was computed from -- the model a trace was simulated from, or the model another model was edited out of
+    fit_spec: (FIT_SPEC) The fit spec a fitted model was fitted with
+    fit: (FIT_SPEC) How the fit ran: optimizer, final loss, steps. Kept on this edge
     transform: How this data's own space maps back into the source's -- any creatable kind; the rank check holds you to it. **Omit it and the edge is UNMAPPABLE**: naming a source records the lineage and claims no correspondence, which is the truth for a per-unit summary whose values are not at any sample. State IDENTITY for an in-place operation (a zero-phase filter), TRANSLATION for a window or for a causal filter's group delay, SCALE for a decimation, BY_DIMENSION for a reduction that drops an axis (a mean over channels). Only a mappable edge carries placement: derived data sits where its source sits exactly when it says how
     value_relation: What the derivation did to the *values* -- orthogonal to the transform's `kind`, which only says where the data sits: IDENTICAL for a window or a stride decimation (statistics transfer), TRANSFORMED for a filter, a baseline subtraction or an anti-aliased decimation, CATEGORIZED for a threshold crossing or a spike sorting (values became labels). Omit when unstated; the algorithm itself belongs to task provenance
 """
@@ -7462,6 +7571,10 @@ Arguments:
         _data['coordinateSystem'] = coordinate_system
     if neuron_model is not UNSET:
         _data['neuronModel'] = neuron_model
+    if fit_spec is not UNSET:
+        _data['fitSpec'] = fit_spec
+    if fit is not UNSET:
+        _data['fit'] = fit
     if transform is not UNSET:
         _data['transform'] = transform
     if value_relation is not UNSET:
@@ -7795,6 +7908,100 @@ Arguments:
         _data['valid'] = valid
     return FinishZarrUploadInput.model_validate(_data)
 
+def fit_input(optimizer: str, loss: float, steps: int) -> FitInput:
+    """Creates a FitInput
+
+Arguments:
+    optimizer: The `String` scalar type represents textual data, represented as UTF-8 character sequences. The String type is most often used by GraphQL to represent free-form human-readable text. (required)
+    loss: The `Float` scalar type represents signed double-precision fractional values as specified by [IEEE 754](https://en.wikipedia.org/wiki/IEEE_floating_point). (required)
+    steps: The `Int` scalar type represents non-fractional signed whole numeric values. Int can represent values between -(2^31) and 2^31 - 1. (required)
+"""
+    _data: dict[str, builtins.object] = {}
+    _data['optimizer'] = optimizer
+    _data['loss'] = loss
+    _data['steps'] = steps
+    return FitInput.model_validate(_data)
+
+def fit_spec_filter(ids: Iterable[IDCoercible] | None | UnsetType=UNSET, search: str | None | UnsetType=UNSET, id: IDCoercible | None | UnsetType=UNSET, name: StrFilterLookup | None | UnsetType=UNSET, hash: StrFilterLookup | None | UnsetType=UNSET, and_: FitSpecFilter | None | UnsetType=UNSET, or_: FitSpecFilter | None | UnsetType=UNSET, not_: FitSpecFilter | None | UnsetType=UNSET, distinct: bool | None | UnsetType=UNSET, neuron_model: IDCoercible | None | UnsetType=UNSET) -> FitSpecFilter:
+    """Creates a FitSpecFilter
+
+Arguments:
+    ids: The `ID` scalar type represents a unique identifier, often used to refetch an object or as key for a cache. The ID type appears in a JSON response as a String; however, it is not intended to be human-readable. When expected as an input type, any string (such as `"4"`) or integer (such as `4`) input value will be accepted as an ID. (required) (list)
+    search: The `String` scalar type represents textual data, represented as UTF-8 character sequences. The String type is most often used by GraphQL to represent free-form human-readable text.
+    id: The `ID` scalar type represents a unique identifier, often used to refetch an object or as key for a cache. The ID type appears in a JSON response as a String; however, it is not intended to be human-readable. When expected as an input type, any string (such as `"4"`) or integer (such as `4`) input value will be accepted as an ID.
+    name: 
+    hash: 
+    and_: 
+    or_: 
+    not_: 
+    distinct: The `Boolean` scalar type represents `true` or `false`.
+    neuron_model: Only the specs of this neuron model
+"""
+    _data: dict[str, builtins.object] = {}
+    if ids is not UNSET:
+        _data['ids'] = ids
+    if search is not UNSET:
+        _data['search'] = search
+    if id is not UNSET:
+        _data['id'] = id
+    if name is not UNSET:
+        _data['name'] = name
+    if hash is not UNSET:
+        _data['hash'] = hash
+    if and_ is not UNSET:
+        _data['AND'] = and_
+    if or_ is not UNSET:
+        _data['OR'] = or_
+    if not_ is not UNSET:
+        _data['NOT'] = not_
+    if distinct is not UNSET:
+        _data['DISTINCT'] = distinct
+    if neuron_model is not UNSET:
+        _data['neuronModel'] = neuron_model
+    return FitSpecFilter.model_validate(_data)
+
+def free_value_input(kind: FitTargetKind, bounds: BoundsInput, cell: str | None | UnsetType=UNSET, compartment: str | None | UnsetType=UNSET, mechanism: str | None | UnsetType=UNSET, param: str | None | UnsetType=UNSET, end: LinearEnd | None | UnsetType=UNSET, section: str | None | UnsetType=UNSET, section_field: SectionField | None | UnsetType=UNSET, model_field: ModelField | None | UnsetType=UNSET, ion: str | None | UnsetType=UNSET, ion_field: IonField | None | UnsetType=UNSET) -> FreeValueInput:
+    """Creates a FreeValueInput
+
+Arguments:
+    kind: Which kind of value it is.
+    cell: The cell.
+    compartment: The compartment.
+    mechanism: The mechanism.
+    param: The mechanism's parameter.
+    end: The end of a linear distribution; required for one.
+    section: The section.
+    section_field: Which value of the section.
+    model_field: Which model-wide value.
+    ion: The ion species.
+    ion_field: Which value of the ion.
+    bounds: The range a fit keeps it in.
+"""
+    _data: dict[str, builtins.object] = {}
+    _data['kind'] = kind
+    if cell is not UNSET:
+        _data['cell'] = cell
+    if compartment is not UNSET:
+        _data['compartment'] = compartment
+    if mechanism is not UNSET:
+        _data['mechanism'] = mechanism
+    if param is not UNSET:
+        _data['param'] = param
+    if end is not UNSET:
+        _data['end'] = end
+    if section is not UNSET:
+        _data['section'] = section
+    if section_field is not UNSET:
+        _data['sectionField'] = section_field
+    if model_field is not UNSET:
+        _data['modelField'] = model_field
+    if ion is not UNSET:
+        _data['ion'] = ion
+    if ion_field is not UNSET:
+        _data['ionField'] = ion_field
+    _data['bounds'] = bounds
+    return FreeValueInput.model_validate(_data)
+
 def from_file_like(file: FileLikeCoercible, file_name: str, folder: IDCoercible | None | UnsetType=UNSET, export_of: Iterable[ExportOfInput] | None | UnsetType=UNSET) -> FromFileLike:
     """Creates a FromFileLike
 
@@ -7914,7 +8121,7 @@ Arguments:
         _data['position'] = position
     return InputPortInput.model_validate(_data)
 
-def ion_input(ion: str, style: IonStyle | UnsetType=UNSET, reversal_potential: ElectricPotential | None | UnsetType=UNSET, internal_concentration: Concentration | None | UnsetType=UNSET, external_concentration: Concentration | None | UnsetType=UNSET, trainables: Iterable[IonTrainableInput] | UnsetType=UNSET) -> IonInput:
+def ion_input(ion: str, style: IonStyle | UnsetType=UNSET, reversal_potential: ElectricPotential | None | UnsetType=UNSET, internal_concentration: Concentration | None | UnsetType=UNSET, external_concentration: Concentration | None | UnsetType=UNSET) -> IonInput:
     """Creates a IonInput
 
 Arguments:
@@ -7923,7 +8130,6 @@ Arguments:
     reversal_potential: The reversal potential for this ion (NEURON e<ion>, e.g. ena). Unset leaves NEURON's default.
     internal_concentration: The intracellular concentration for this ion (NEURON <ion>i, e.g. nai).
     external_concentration: The extracellular concentration for this ion (NEURON <ion>o, e.g. nao).
-    trainables: The values a fit may change: set ones only; a reversal under FIXED_REVERSAL, an internal concentration not under ACCUMULATED.
 """
     _data: dict[str, builtins.object] = {}
     _data['ion'] = ion
@@ -7935,21 +8141,7 @@ Arguments:
         _data['internalConcentration'] = internal_concentration
     if external_concentration is not UNSET:
         _data['externalConcentration'] = external_concentration
-    if trainables is not UNSET:
-        _data['trainables'] = trainables
     return IonInput.model_validate(_data)
-
-def ion_trainable_input(field: IonField, bounds: BoundsInput) -> IonTrainableInput:
-    """Creates a IonTrainableInput
-
-Arguments:
-    field: Which value is trainable.
-    bounds: The range a fit keeps it in.
-"""
-    _data: dict[str, builtins.object] = {}
-    _data['field'] = field
-    _data['bounds'] = bounds
-    return IonTrainableInput.model_validate(_data)
 
 def join_step_input(table: IDCoercible, column: str) -> JoinStepInput:
     """Creates a JoinStepInput
@@ -8081,7 +8273,7 @@ Arguments:
         _data['DISTINCT'] = distinct
     return MechanismFilter.model_validate(_data)
 
-def mechanism_param_input(mechanism: str, param: str, value: GenericQuantity, description: str | None | UnsetType=UNSET, trainable: bool | UnsetType=UNSET, bounds: BoundsInput | None | UnsetType=UNSET) -> MechanismParamInput:
+def mechanism_param_input(mechanism: str, param: str, value: GenericQuantity, description: str | None | UnsetType=UNSET) -> MechanismParamInput:
     """Creates a MechanismParamInput
 
 Arguments:
@@ -8089,8 +8281,6 @@ Arguments:
     param: The name of the parameter.
     value: The value, as a unit-bearing quantity (e.g. '2 dimensionless', '10 mV').
     description: Description of the parameter
-    trainable: Whether a fit may change it (where no compartment sets it itself).
-    bounds: The range a fit keeps it in. Required when trainable.
 """
     _data: dict[str, builtins.object] = {}
     _data['mechanism'] = mechanism
@@ -8098,10 +8288,6 @@ Arguments:
     _data['value'] = value
     if description is not UNSET:
         _data['description'] = description
-    if trainable is not UNSET:
-        _data['trainable'] = trainable
-    if bounds is not UNSET:
-        _data['bounds'] = bounds
     return MechanismParamInput.model_validate(_data)
 
 def mechanism_ref_input(name: str, hash: str) -> MechanismRefInput:
@@ -8166,7 +8352,7 @@ Arguments:
         _data['DISTINCT'] = distinct
     return ModelCollectionFilter.model_validate(_data)
 
-def model_config_input(cells: Iterable[CellInput] | UnsetType=UNSET, mechanisms: Iterable[MechanismRefInput] | None | UnsetType=UNSET, inputs: Iterable[InputPortInput] | None | UnsetType=UNSET, ions: Iterable[IonInput] | None | UnsetType=UNSET, mechanism_params: Iterable[MechanismParamInput] | None | UnsetType=UNSET, ra: Resistivity | None | UnsetType=UNSET, cm: SpecificCapacitance | None | UnsetType=UNSET, v_init: ElectricPotential | UnsetType=UNSET, temperature: Temperature | UnsetType=UNSET, label: str | None | UnsetType=UNSET, trainables: Iterable[ModelTrainableInput] | UnsetType=UNSET) -> ModelConfigInput:
+def model_config_input(cells: Iterable[CellInput] | UnsetType=UNSET, mechanisms: Iterable[MechanismRefInput] | None | UnsetType=UNSET, inputs: Iterable[InputPortInput] | None | UnsetType=UNSET, ions: Iterable[IonInput] | None | UnsetType=UNSET, mechanism_params: Iterable[MechanismParamInput] | None | UnsetType=UNSET, ra: Resistivity | None | UnsetType=UNSET, cm: SpecificCapacitance | None | UnsetType=UNSET, v_init: ElectricPotential | UnsetType=UNSET, temperature: Temperature | UnsetType=UNSET, label: str | None | UnsetType=UNSET) -> ModelConfigInput:
     """Creates a ModelConfigInput
 
 Arguments:
@@ -8180,7 +8366,6 @@ Arguments:
     v_init: Initial membrane potential.
     temperature: Simulation bath temperature.
     label: An optional label for the model configuration.
-    trainables: The model-wide values a fit may change: ra and cm (set ones, where a section has none of its own), temperature, v_init.
 """
     _data: dict[str, builtins.object] = {}
     if cells is not UNSET:
@@ -8203,21 +8388,7 @@ Arguments:
         _data['temperature'] = temperature
     if label is not UNSET:
         _data['label'] = label
-    if trainables is not UNSET:
-        _data['trainables'] = trainables
     return ModelConfigInput.model_validate(_data)
-
-def model_trainable_input(field: ModelField, bounds: BoundsInput) -> ModelTrainableInput:
-    """Creates a ModelTrainableInput
-
-Arguments:
-    field: Which value is trainable.
-    bounds: The range a fit keeps it in.
-"""
-    _data: dict[str, builtins.object] = {}
-    _data['field'] = field
-    _data['bounds'] = bounds
-    return ModelTrainableInput.model_validate(_data)
 
 def neuron_model_filter(ids: Iterable[IDCoercible] | None | UnsetType=UNSET, search: str | None | UnsetType=UNSET, created_before: datetime | None | UnsetType=UNSET, created_after: datetime | None | UnsetType=UNSET, created_by: IDCoercible | None | UnsetType=UNSET, mine: bool | None | UnsetType=UNSET, provenance_task: str | None | UnsetType=UNSET, provenance_root_task: str | None | UnsetType=UNSET, created_with: str | None | UnsetType=UNSET, created_by_agent: bool | None | UnsetType=UNSET, in_collaboration: IDCoercible | None | UnsetType=UNSET, created_under: IDCoercible | None | UnsetType=UNSET, id: IDCoercible | None | UnsetType=UNSET, name: StrFilterLookup | None | UnsetType=UNSET, and_: NeuronModelFilter | None | UnsetType=UNSET, or_: NeuronModelFilter | None | UnsetType=UNSET, not_: NeuronModelFilter | None | UnsetType=UNSET, distinct: bool | None | UnsetType=UNSET) -> NeuronModelFilter:
     """Creates a NeuronModelFilter
@@ -8583,7 +8754,7 @@ Arguments:
         _data['scaleMethod'] = scale_method
     return ScaleInput.model_validate(_data)
 
-def section_input(id: str, category: str | None | UnsetType=UNSET, nseg: int | UnsetType=UNSET, d_lambda: float | None | UnsetType=UNSET, diam: Length | UnsetType=UNSET, length: Length | None | UnsetType=UNSET, ra: Resistivity | None | UnsetType=UNSET, cm: SpecificCapacitance | None | UnsetType=UNSET, coords: Iterable[CoordInput] | None | UnsetType=UNSET, parent: ConnectionInput | None | UnsetType=UNSET, trainables: Iterable[SectionTrainableInput] | UnsetType=UNSET) -> SectionInput:
+def section_input(id: str, category: str | None | UnsetType=UNSET, nseg: int | UnsetType=UNSET, d_lambda: float | None | UnsetType=UNSET, diam: Length | UnsetType=UNSET, length: Length | None | UnsetType=UNSET, ra: Resistivity | None | UnsetType=UNSET, cm: SpecificCapacitance | None | UnsetType=UNSET, coords: Iterable[CoordInput] | None | UnsetType=UNSET, parent: ConnectionInput | None | UnsetType=UNSET) -> SectionInput:
     """Creates a SectionInput
 
 Arguments:
@@ -8597,7 +8768,6 @@ Arguments:
     cm: Specific membrane capacitance (NEURON cm). Unset inherits the model-wide default, then NEURON's built-in 1 µF/cm².
     coords: The 3D coordinates (NEURON pt3d) describing the section's geometry. Required if length is not provided; when supplied they take precedence over length/diam. At least two points are needed to define a cable.
     parent: The connection to this section's parent section. None for the root section of the cell.
-    trainables: The values a fit may change: length or diameter of a stylized section (not coords), or its own ra or cm.
 """
     _data: dict[str, builtins.object] = {}
     _data['id'] = id
@@ -8619,11 +8789,9 @@ Arguments:
         _data['coords'] = coords
     if parent is not UNSET:
         _data['parent'] = parent
-    if trainables is not UNSET:
-        _data['trainables'] = trainables
     return SectionInput.model_validate(_data)
 
-def section_param_map_input(param: str, mechanism: str, distribution: DistributionInput, description: str | None | UnsetType=UNSET, trainable: bool | UnsetType=UNSET, bounds: BoundsInput | None | UnsetType=UNSET) -> SectionParamMapInput:
+def section_param_map_input(param: str, mechanism: str, distribution: DistributionInput, description: str | None | UnsetType=UNSET) -> SectionParamMapInput:
     """Creates a SectionParamMapInput
 
 Arguments:
@@ -8631,8 +8799,6 @@ Arguments:
     mechanism: The governing mechanism
     distribution: How the parameter is distributed along the section (uniform by default).
     description: Description of the parameter
-    trainable: Whether a fit may change this parameter (a linear one: both ends, within the same bounds).
-    bounds: The range a fit keeps it in. Required when trainable.
 """
     _data: dict[str, builtins.object] = {}
     _data['param'] = param
@@ -8640,23 +8806,7 @@ Arguments:
     _data['distribution'] = distribution
     if description is not UNSET:
         _data['description'] = description
-    if trainable is not UNSET:
-        _data['trainable'] = trainable
-    if bounds is not UNSET:
-        _data['bounds'] = bounds
     return SectionParamMapInput.model_validate(_data)
-
-def section_trainable_input(field: SectionField, bounds: BoundsInput) -> SectionTrainableInput:
-    """Creates a SectionTrainableInput
-
-Arguments:
-    field: Which value is trainable.
-    bounds: The range a fit keeps it in.
-"""
-    _data: dict[str, builtins.object] = {}
-    _data['field'] = field
-    _data['bounds'] = bounds
-    return SectionTrainableInput.model_validate(_data)
 
 def selector_input(axis: str, index: int) -> SelectorInput:
     """Creates a SelectorInput
@@ -11465,6 +11615,92 @@ Returns:
         _input['id'] = id
         variables['input'] = _input
         return self.execute(UnlinkFileMutation, variables, task=task).unlink_file
+
+    async def acreate_fit_spec(self, neuron_model: IDCoercible, name: str, free: Iterable[FreeValueInput], description: str | None | UnsetType=UNSET, task: TaskLike | None=None) -> FitSpec:
+        """CreateFitSpec 
+
+Say which values of a neuron model a fit may change, each within bounds. Idempotent: the same values of the same model return the existing spec
+
+Args:
+    neuron_model: The `ID` scalar type represents a unique identifier, often used to refetch an object or as key for a cache. The ID type appears in a JSON response as a String; however, it is not intended to be human-readable. When expected as an input type, any string (such as `"4"`) or integer (such as `4`) input value will be accepted as an ID. (required)
+    name: The `String` scalar type represents textual data, represented as UTF-8 character sequences. The String type is most often used by GraphQL to represent free-form human-readable text. (required)
+    description: The `String` scalar type represents textual data, represented as UTF-8 character sequences. The String type is most often used by GraphQL to represent free-form human-readable text.
+    free: One config value a fit may change: `kind` says which fields name it (required) (list) (required)
+    task (rath.task.TaskLike, optional): The task this call is made for; the ambient one by default.
+
+Returns:
+    FitSpec
+"""
+        variables: dict[str, builtins.object] = {}
+        _input: dict[str, builtins.object] = {}
+        _input['neuronModel'] = neuron_model
+        _input['name'] = name
+        if description is not UNSET:
+            _input['description'] = description
+        _input['free'] = free
+        variables['input'] = _input
+        return (await self.aexecute(CreateFitSpecMutation, variables, task=task)).create_fit_spec
+
+    def create_fit_spec(self, neuron_model: IDCoercible, name: str, free: Iterable[FreeValueInput], description: str | None | UnsetType=UNSET, task: TaskLike | None=None) -> FitSpec:
+        """CreateFitSpec 
+
+Say which values of a neuron model a fit may change, each within bounds. Idempotent: the same values of the same model return the existing spec
+
+Args:
+    neuron_model: The `ID` scalar type represents a unique identifier, often used to refetch an object or as key for a cache. The ID type appears in a JSON response as a String; however, it is not intended to be human-readable. When expected as an input type, any string (such as `"4"`) or integer (such as `4`) input value will be accepted as an ID. (required)
+    name: The `String` scalar type represents textual data, represented as UTF-8 character sequences. The String type is most often used by GraphQL to represent free-form human-readable text. (required)
+    description: The `String` scalar type represents textual data, represented as UTF-8 character sequences. The String type is most often used by GraphQL to represent free-form human-readable text.
+    free: One config value a fit may change: `kind` says which fields name it (required) (list) (required)
+    task (rath.task.TaskLike, optional): The task this call is made for; the ambient one by default.
+
+Returns:
+    FitSpec
+"""
+        variables: dict[str, builtins.object] = {}
+        _input: dict[str, builtins.object] = {}
+        _input['neuronModel'] = neuron_model
+        _input['name'] = name
+        if description is not UNSET:
+            _input['description'] = description
+        _input['free'] = free
+        variables['input'] = _input
+        return self.execute(CreateFitSpecMutation, variables, task=task).create_fit_spec
+
+    async def adelete_fit_spec(self, id: IDCoercible, task: TaskLike | None=None) -> ID:
+        """DeleteFitSpec 
+
+Delete a fit spec
+
+Args:
+    id: The `ID` scalar type represents a unique identifier, often used to refetch an object or as key for a cache. The ID type appears in a JSON response as a String; however, it is not intended to be human-readable. When expected as an input type, any string (such as `"4"`) or integer (such as `4`) input value will be accepted as an ID. (required)
+    task (rath.task.TaskLike, optional): The task this call is made for; the ambient one by default.
+
+Returns:
+    ID
+"""
+        variables: dict[str, builtins.object] = {}
+        _input: dict[str, builtins.object] = {}
+        _input['id'] = id
+        variables['input'] = _input
+        return (await self.aexecute(DeleteFitSpecMutation, variables, task=task)).delete_fit_spec
+
+    def delete_fit_spec(self, id: IDCoercible, task: TaskLike | None=None) -> ID:
+        """DeleteFitSpec 
+
+Delete a fit spec
+
+Args:
+    id: The `ID` scalar type represents a unique identifier, often used to refetch an object or as key for a cache. The ID type appears in a JSON response as a String; however, it is not intended to be human-readable. When expected as an input type, any string (such as `"4"`) or integer (such as `4`) input value will be accepted as an ID. (required)
+    task (rath.task.TaskLike, optional): The task this call is made for; the ambient one by default.
+
+Returns:
+    ID
+"""
+        variables: dict[str, builtins.object] = {}
+        _input: dict[str, builtins.object] = {}
+        _input['id'] = id
+        variables['input'] = _input
+        return self.execute(DeleteFitSpecMutation, variables, task=task).delete_fit_spec
 
     async def acreate_folder(self, name: str, parent: IDCoercible | None | UnsetType=UNSET, task: TaskLike | None=None) -> Folder:
         """CreateFolder 
@@ -14332,6 +14568,78 @@ Returns:
             variables['limit'] = limit
         return self.execute(SearchFilesQuery, variables, task=task).options
 
+    async def aget_fit_spec(self, id: IDCoercible, task: TaskLike | None=None) -> FitSpec:
+        """GetFitSpec 
+
+Get one fit spec
+
+Args:
+    id (ID): No description
+    task (rath.task.TaskLike, optional): The task this call is made for; the ambient one by default.
+
+Returns:
+    FitSpec
+"""
+        variables: dict[str, builtins.object] = {}
+        variables['id'] = id
+        return (await self.aexecute(GetFitSpecQuery, variables, task=task)).fit_spec
+
+    def get_fit_spec(self, id: IDCoercible, task: TaskLike | None=None) -> FitSpec:
+        """GetFitSpec 
+
+Get one fit spec
+
+Args:
+    id (ID): No description
+    task (rath.task.TaskLike, optional): The task this call is made for; the ambient one by default.
+
+Returns:
+    FitSpec
+"""
+        variables: dict[str, builtins.object] = {}
+        variables['id'] = id
+        return self.execute(GetFitSpecQuery, variables, task=task).fit_spec
+
+    async def alist_fit_specs(self, filter: FitSpecFilter | None | UnsetType=UNSET, pagination: OffsetPaginationInput | None | UnsetType=UNSET, task: TaskLike | None=None) -> list[FitSpec]:
+        """ListFitSpecs 
+
+List fit specs: which values of a model a fit may change
+
+Args:
+    filter (FitSpecFilter | None, optional): No description. 
+    pagination (OffsetPaginationInput | None, optional): No description. 
+    task (rath.task.TaskLike, optional): The task this call is made for; the ambient one by default.
+
+Returns:
+    list[FitSpec]
+"""
+        variables: dict[str, builtins.object] = {}
+        if filter is not UNSET:
+            variables['filter'] = filter
+        if pagination is not UNSET:
+            variables['pagination'] = pagination
+        return (await self.aexecute(ListFitSpecsQuery, variables, task=task)).fit_specs
+
+    def list_fit_specs(self, filter: FitSpecFilter | None | UnsetType=UNSET, pagination: OffsetPaginationInput | None | UnsetType=UNSET, task: TaskLike | None=None) -> list[FitSpec]:
+        """ListFitSpecs 
+
+List fit specs: which values of a model a fit may change
+
+Args:
+    filter (FitSpecFilter | None, optional): No description. 
+    pagination (OffsetPaginationInput | None, optional): No description. 
+    task (rath.task.TaskLike, optional): The task this call is made for; the ambient one by default.
+
+Returns:
+    list[FitSpec]
+"""
+        variables: dict[str, builtins.object] = {}
+        if filter is not UNSET:
+            variables['filter'] = filter
+        if pagination is not UNSET:
+            variables['pagination'] = pagination
+        return self.execute(ListFitSpecsQuery, variables, task=task).fit_specs
+
     async def aget_folder(self, id: IDCoercible, task: TaskLike | None=None) -> Folder:
         """GetFolder 
 
@@ -15251,6 +15559,7 @@ CreateCoordinateSystemInput.model_rebuild()
 CreateEventsLayerInput.model_rebuild()
 CreateExperimentFromCoordinateSystemInput.model_rebuild()
 CreateExperimentInput.model_rebuild()
+CreateFitSpecInput.model_rebuild()
 CreateLensInput.model_rebuild()
 CreateNeuronModelInput.model_rebuild()
 CreateSessionInput.model_rebuild()
@@ -15264,16 +15573,15 @@ DeviceStateInput.model_rebuild()
 ExperimentFilter.model_rebuild()
 ExperimentLayerFilter.model_rebuild()
 FilterByInput.model_rebuild()
-IonInput.model_rebuild()
+FitSpecDerivedFromInput.model_rebuild()
+FitSpecFilter.model_rebuild()
 LensDerivedFromInput.model_rebuild()
 LensFilter.model_rebuild()
 LinkFileInput.model_rebuild()
 MechanismFilter.model_rebuild()
 ModelCollectionFilter.model_rebuild()
-ModelConfigInput.model_rebuild()
 NeuronModelDerivedFromInput.model_rebuild()
 NeuronModelFilter.model_rebuild()
 RegistrationPathInput.model_rebuild()
-SectionInput.model_rebuild()
 SparseDatasetFilter.model_rebuild()
 TableDatasetFilter.model_rebuild()

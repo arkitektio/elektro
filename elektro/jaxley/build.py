@@ -8,8 +8,9 @@ cell identically (the AIS check measured no difference).
 
 import math
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from elektro_mechanisms import MechanismDefinition
 from elektro_mechanisms.emit.jaxley import IonWiring, jaxley_channel
@@ -17,6 +18,10 @@ from kanne.scalars import GenericQuantity
 
 from elektro.api.schema import (
     Cell,
+    FitTargetKind,
+    IonField,
+    LinearEnd,
+    ModelField,
     NeuronModel,
     NeuronModelConfig,
     Section,
@@ -61,20 +66,83 @@ def _length_um(sec: Section) -> float:
     return float(sum(math.dist(a, b) for a, b in zip(pts, pts[1:], strict=False)))
 
 
-def _nseg(sec: Section, length: float, diam: float, ra: float, cm: float) -> int:
-    """NEURON's segment count; for trainable geometry, the finest a fit may reach (it stays fixed)."""
+class _Bounds(Protocol):
+    @property
+    def lower(self) -> GenericQuantity: ...
+    @property
+    def upper(self) -> GenericQuantity: ...
+    @property
+    def transform(self) -> object: ...
+
+
+class FreeValueLike(Protocol):
+    """A fit spec's free value: the server's ``FreeValue``, or a ``FreeValueInput`` built here."""
+
+    @property
+    def kind(self) -> FitTargetKind: ...
+    @property
+    def cell(self) -> str | None: ...
+    @property
+    def compartment(self) -> str | None: ...
+    @property
+    def mechanism(self) -> str | None: ...
+    @property
+    def param(self) -> str | None: ...
+    @property
+    def end(self) -> LinearEnd | None: ...
+    @property
+    def section(self) -> str | None: ...
+    @property
+    def section_field(self) -> SectionField | None: ...
+    @property
+    def model_field(self) -> ModelField | None: ...
+    @property
+    def ion(self) -> str | None: ...
+    @property
+    def ion_field(self) -> IonField | None: ...
+    @property
+    def bounds(self) -> _Bounds: ...
+
+
+def _nseg(
+    sec: Section,
+    length: float,
+    diam: float,
+    ra: float,
+    cm: float,
+    free: Sequence[FreeValueLike] = (),
+) -> int:
+    """NEURON's segment count; under free geometry, ra or cm the finest a fit may reach (it stays fixed)."""
     if sec.d_lambda is None:
         return int(sec.nseg)
-    for t in sec.trainables:
-        if t.field == SectionField.LENGTH:
-            length = max(length, _value_of(t.bounds.upper, "micrometer"))
-        elif t.field == SectionField.DIAM:
-            diam = min(diam, _value_of(t.bounds.lower, "micrometer"))
+    for f in free:
+        kind = FitTargetKind(f.kind)
+        if kind == FitTargetKind.SECTION and f.section == sec.id:
+            which = SectionField(f.section_field)
+        elif kind == FitTargetKind.MODEL and f.model_field in (
+            ModelField.RA,
+            ModelField.CM,
+        ):
+            which = SectionField(ModelField(f.model_field).value)
+            if getattr(sec, which.value.lower()) is not None:
+                continue  # the section's own value wins
+        else:
+            continue
+        if which == SectionField.LENGTH:
+            length = max(length, _value_of(f.bounds.upper, "micrometer"))
+        elif which == SectionField.DIAM:
+            diam = min(diam, _value_of(f.bounds.lower, "micrometer"))
+        elif which == SectionField.RA:
+            ra = max(ra, _value_of(f.bounds.upper, "ohm*cm"))
+        else:
+            cm = max(cm, _value_of(f.bounds.upper, "microfarad/cm**2"))
     lam = 1e5 * math.sqrt(diam / (4 * math.pi * 100.0 * ra * cm))
     return int((length / (sec.d_lambda * lam) + 0.9) / 2) * 2 + 1
 
 
-def pieces(cell: Cell, config: NeuronModelConfig) -> list[Piece]:
+def pieces(
+    cell: Cell, config: NeuronModelConfig, free: Sequence[FreeValueLike] = ()
+) -> list[Piece]:
     """The cell's sections, cut at every interior attachment."""
     secs = cell.topology.sections
     by_id = {s.id: s for s in secs}
@@ -91,7 +159,7 @@ def pieces(cell: Cell, config: NeuronModelConfig) -> list[Piece]:
         length, diam = _length_um(s), float(s.diam.to("micrometer").magnitude)
         ra = float(s.ra.to("ohm*cm").magnitude) if s.ra is not None else ra0
         cm = float(s.cm.to("microfarad/cm**2").magnitude) if s.cm is not None else cm0
-        geometry[s.id] = (length, diam, ra, cm, _nseg(s, length, diam, ra, cm))
+        geometry[s.id] = (length, diam, ra, cm, _nseg(s, length, diam, ra, cm, free))
 
     cuts: dict[str, set[float]] = defaultdict(set)
     for s in secs:
@@ -299,7 +367,7 @@ def fractions(
     return out
 
 
-def build_cell(model: NeuronModel) -> JaxleyCell:
+def build_cell(model: NeuronModel, free: Sequence[FreeValueLike] = ()) -> JaxleyCell:
     """The model's one cell, with its pinned mechanisms and values, states initialised."""
     import jax
 
@@ -318,7 +386,7 @@ def build_cell(model: NeuronModel) -> JaxleyCell:
         name for name, d in defs.items() if any(i.concentration_state for i in d.ions)
     }
 
-    parts = pieces(cell_def, config)
+    parts = pieces(cell_def, config, free)
     order = jaxley_order(parts)
     cell = jx.Cell(
         [jx.Branch(jx.Compartment(), ncomp=p.nseg) for p, _, _ in order],

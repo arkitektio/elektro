@@ -1,28 +1,30 @@
-"""Fitting a model's trainable values: bounded transforms, a differentiable rate, the fitted config.
+"""Fitting a model's values: bounded transforms, a differentiable rate, the fitted config.
 
-A trainable is one scalar in the config, marked trainable with bounds: a compartment's
-mechanism parameter (a linear one: each end), a model-wide mechanism parameter, a section's
-length, diameter, ra or cm (a trained length or diameter keeps the segment count as built), the
-model's ra, cm, temperature or v_init, or a fixed ion value. It is optimized unconstrained:
-``u`` maps into the bounds through a sigmoid, in log space for LOG bounds. Run trained values
-through `integrate`, which starts the channels at the steady state of the trained values.
+A fit spec frees values of a model, each within bounds: a compartment's mechanism parameter
+(a linear one: either end), a model-wide mechanism parameter, a section's length, diameter, ra
+or cm (build with the spec, so a length or diameter keeps the segment count of its finest
+bound), the model's ra, cm, temperature or v_init, or a fixed ion value. Each is one scalar,
+optimized unconstrained: ``u`` maps into the bounds through a sigmoid, in log space for LOG
+bounds. Run values through `integrate`, which starts the channels at their steady state.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from kanne.scalars import GenericQuantity
 
 from elektro.api.schema import (
+    FitTargetKind,
     IonField,
+    LinearEnd,
     ModelConfigInput,
     ModelField,
     NeuronModel,
     SectionField,
 )
 
-from .build import JaxleyCell, _length_um, _value_of
+from .build import FreeValueLike, JaxleyCell, _Bounds, _length_um, _value_of
 
 if TYPE_CHECKING:
     import jax
@@ -33,15 +35,6 @@ class _Quantity(Protocol):
     def to(self, unit: str) -> Any: ...  # noqa: ANN401
 
 
-class _Bounds(Protocol):
-    @property
-    def lower(self) -> GenericQuantity: ...
-    @property
-    def upper(self) -> GenericQuantity: ...
-    @property
-    def transform(self) -> object: ...
-
-
 @dataclass(frozen=True)
 class Trainable:
     """One fitted value, in ``unit``: where it lives in the config, and what it sets in Jaxley.
@@ -50,7 +43,8 @@ class Trainable:
     ``("param", compartment, mechanism, param, "value"|"proximal"|"distal")``,
     ``("mechanism", mechanism, param)``, ``("section", section, field)``, ``("model", field)``
     or ``("ion", compartment or "", ion, field)``. It sets the Jaxley value ``key`` to
-    ``value * scale[k]`` on entry k of Jaxley parameter ``group``; trainables sharing a group add.
+    ``value * scale[k] + offset[k]`` on entry k of Jaxley parameter ``group``; trainables sharing a
+    group add (``offset`` holds the fixed end of a linear parameter freed at one end).
     """
 
     name: str
@@ -63,6 +57,7 @@ class Trainable:
     key: str
     group: int
     scale: tuple[float, ...]
+    offset: tuple[float, ...] = ()
 
 
 _SECTION = {  # field: (Jaxley key, unit, factor)
@@ -89,12 +84,15 @@ def _in(q: _Quantity | None, unit: str) -> float:
     return float(q.to(unit).magnitude)
 
 
-def trainables(model: NeuronModel, built: JaxleyCell) -> list[Trainable]:
-    """The model's trainable values, made trainable on ``built`` (in this order).
+def trainables(
+    model: NeuronModel, free: Sequence[FreeValueLike], built: JaxleyCell
+) -> list[Trainable]:
+    """A fit spec's free values, made trainable on ``built``, in the spec's order.
 
     Where values overlap the more specific one wins, as the build sets them: a compartment's
     parameter over a model-wide one, a section's ra/cm over the model's, a compartment's ion
-    over the model's. A Jaxley value is never trained twice.
+    over the model's. A Jaxley value is never trained twice; the two ends of a linear
+    parameter share one, and an end left out stays at the model's value.
     """
     from elektro_mechanisms import UNITS
 
@@ -104,14 +102,17 @@ def trainables(model: NeuronModel, built: JaxleyCell) -> list[Trainable]:
     every = list(range(len(built.categories)))
     claimed: set[tuple[str, int]] = set()
     groups: list[str] = []
+    linear: dict[
+        tuple[str, str, str], int
+    ] = {}  # (compartment, mechanism, param) -> group
     out: list[Trainable] = []
 
     def group(key: str, branches: list[int], per_comp: bool = False) -> int:
         if not branches:
-            raise ValueError(f"Trainable {key!r} sets nothing in this cell.")
+            raise ValueError(f"Free value {key!r} sets nothing in this cell.")
         for b in branches:
             if (key, b) in claimed:
-                raise ValueError(f"{key!r} on branch {b} is trained twice.")
+                raise ValueError(f"{key!r} on branch {b} is freed twice.")
             claimed.add((key, b))
         view = built.cell.branch(branches)
         (view.comp("all") if per_comp else view).make_trainable(key, verbose=False)
@@ -127,6 +128,7 @@ def trainables(model: NeuronModel, built: JaxleyCell) -> list[Trainable]:
         key: str,
         g: int,
         scale: list[float],
+        offset: list[float] | None = None,
     ) -> None:
         out.append(
             Trainable(
@@ -135,11 +137,13 @@ def trainables(model: NeuronModel, built: JaxleyCell) -> list[Trainable]:
                 unit=unit,
                 lower=_value_of(bounds.lower, unit),
                 upper=_value_of(bounds.upper, unit),
-                log=str(bounds.transform).endswith("LOG"),
+                log=bounds.transform is None
+                or str(bounds.transform).endswith("LOG"),  # LOG is the default
                 initial=initial,
                 key=key,
                 group=g,
                 scale=tuple(scale),
+                offset=tuple(offset or ()),
             )
         )
 
@@ -147,81 +151,116 @@ def trainables(model: NeuronModel, built: JaxleyCell) -> list[Trainable]:
         p = next(p for p in built.definitions[mechanism].parameters if p.name == param)
         return UNITS[p.dimension]
 
-    set_here: dict[
-        str, set[tuple[str, str]]
-    ] = {}  # compartment -> its own (mechanism, param)
-    for comp in cell.biophysics.compartments:
-        set_here[comp.id] = {(sp.mechanism, sp.param) for sp in comp.section_params}
-        branches = built.branches(comp.id)
-        for sp in comp.section_params:
-            if not sp.trainable or not branches:
-                continue
-            assert sp.bounds is not None
-            unit, key = unit_of(sp.mechanism, sp.param), f"{sp.mechanism}_{sp.param}"
-            name = f"{comp.id} {sp.mechanism}.{sp.param}"
+    def owner(b: int) -> str:
+        return next(p.section for p in built.parts if built.index[p.id][0] == b)
+
+    def ion_branches(key: str, branches: list[int]) -> list[int]:
+        """The branches that hold ``key`` (a mechanism there reads it)."""
+        if key not in nodes.columns:
+            return []
+        held = set(nodes.loc[nodes[key].notna(), "global_branch_index"])
+        return [b for b in branches if b in held]
+
+    if cell.id is not None and any(f.cell not in (None, cell.id) for f in free):
+        raise ValueError(f"Jaxley fits the model's one cell, {cell.id!r}.")
+    compartments = {c.id: c for c in cell.biophysics.compartments}
+    sections = {s.id: s for s in cell.topology.sections}
+    K = FitTargetKind
+    for f in free:
+        kind = FitTargetKind(f.kind)
+        if kind == K.SECTION_PARAM:
+            assert f.compartment and f.mechanism and f.param
+            comp = compartments[f.compartment]
+            sp = next(
+                p
+                for p in comp.section_params
+                if (p.mechanism, p.param) == (f.mechanism, f.param)
+            )
+            unit, key = unit_of(f.mechanism, f.param), f"{f.mechanism}_{f.param}"
+            branches = built.branches(comp.id)
+            name = f"{comp.id} {f.mechanism}.{f.param}"
             dist = sp.distribution
-            if str(dist.kind).endswith("LINEAR"):
-                assert dist.proximal_value is not None and dist.distal_value is not None
-                g = group(key, branches, per_comp=True)
-                f = built.fractions(branches)
-                for end, q, scale in (
-                    ("proximal", dist.proximal_value, [1 - x for x in f]),
-                    ("distal", dist.distal_value, f),
-                ):
-                    add(
-                        f"{name} {end}",
-                        ("param", comp.id, sp.mechanism, sp.param, end),
-                        unit,
-                        sp.bounds,
-                        _value_of(q, unit),
-                        key,
-                        g,
-                        scale,
-                    )
-            else:
+            if f.end is None:
                 assert dist.value is not None
-                g = group(key, branches)
                 add(
                     name,
-                    ("param", comp.id, sp.mechanism, sp.param, "value"),
+                    ("param", comp.id, f.mechanism, f.param, "value"),
                     unit,
-                    sp.bounds,
+                    f.bounds,
                     _value_of(dist.value, unit),
                     key,
-                    g,
+                    group(key, branches),
                     [1.0] * len(branches),
                 )
-
-    for mp in config.mechanism_params:
-        if not mp.trainable:
-            continue
-        assert mp.bounds is not None
-        unit, key = unit_of(mp.mechanism, mp.param), f"{mp.mechanism}_{mp.param}"
-        branches = [
-            b
-            for c in cell.biophysics.compartments
-            if mp.mechanism in c.mechanisms
-            and (mp.mechanism, mp.param) not in set_here[c.id]
-            for b in built.branches(c.id)
-        ]
-        g = group(key, sorted(branches))
-        add(
-            f"{mp.mechanism}.{mp.param}",
-            ("mechanism", mp.mechanism, mp.param),
-            unit,
-            mp.bounds,
-            _value_of(mp.value, unit),
-            key,
-            g,
-            [1.0] * len(branches),
-        )
-
-    own = {s.id: s for s in cell.topology.sections}
-    for sec in cell.topology.sections:
-        branches = built.section_branches(sec.id)
-        on = {built.index[p.id][0]: p for p in built.parts if p.section == sec.id}
-        for t in sec.trainables:
-            field = SectionField(t.field)
+                continue
+            assert dist.proximal_value is not None and dist.distal_value is not None
+            fr = built.fractions(branches)
+            ends = {
+                LinearEnd.PROXIMAL: (
+                    _value_of(dist.proximal_value, unit),
+                    [1 - x for x in fr],
+                ),
+                LinearEnd.DISTAL: (_value_of(dist.distal_value, unit), fr),
+            }
+            end = LinearEnd(f.end)
+            other = (
+                LinearEnd.DISTAL if end == LinearEnd.PROXIMAL else LinearEnd.PROXIMAL
+            )
+            here = (comp.id, f.mechanism, f.param)
+            freed_too = any(
+                FitTargetKind(o.kind) == K.SECTION_PARAM
+                and (o.compartment, o.mechanism, o.param) == here
+                and o.end is not None
+                and LinearEnd(o.end) == other
+                for o in free
+            )
+            if here not in linear:
+                linear[here] = group(key, branches, per_comp=True)
+            value, scale = ends[end]
+            fixed, fixed_scale = ends[other]
+            add(
+                f"{name} {end.value.lower()}",
+                ("param", comp.id, f.mechanism, f.param, end.value.lower()),
+                unit,
+                f.bounds,
+                value,
+                key,
+                linear[here],
+                scale,
+                None if freed_too else [fixed * x for x in fixed_scale],
+            )
+        elif kind == K.MECHANISM_PARAM:
+            assert f.mechanism and f.param
+            mp = next(
+                p
+                for p in config.mechanism_params
+                if (p.mechanism, p.param) == (f.mechanism, f.param)
+            )
+            unit, key = unit_of(f.mechanism, f.param), f"{f.mechanism}_{f.param}"
+            branches = sorted(
+                b
+                for c in cell.biophysics.compartments
+                if f.mechanism in c.mechanisms
+                and not any(
+                    (p.mechanism, p.param) == (f.mechanism, f.param)
+                    for p in c.section_params
+                )
+                for b in built.branches(c.id)
+            )
+            add(
+                f"{f.mechanism}.{f.param}",
+                ("mechanism", f.mechanism, f.param),
+                unit,
+                f.bounds,
+                _value_of(mp.value, unit),
+                key,
+                group(key, branches),
+                [1.0] * len(branches),
+            )
+        elif kind == K.SECTION:
+            assert f.section and f.section_field
+            sec = sections[f.section]
+            field = SectionField(f.section_field)
             key, unit, factor = _SECTION[field]
             if field == SectionField.LENGTH:
                 initial = _length_um(sec)
@@ -231,115 +270,87 @@ def trainables(model: NeuronModel, built: JaxleyCell) -> list[Trainable]:
                 initial = _in(sec.ra, "ohm*cm")
             else:
                 initial = _in(sec.cm, "microfarad/cm**2")
+            branches = built.section_branches(sec.id)
+            on = {built.index[p.id][0]: p for p in built.parts if p.section == sec.id}
             # Jaxley's length is per compartment; a piece holds (x1 - x0) of the section.
             scale = [
                 (on[b].x1 - on[b].x0) / on[b].nseg if factor is None else factor
                 for b in branches
             ]
-            g = group(key, branches)
             add(
                 f"{sec.id} {field.value.lower()}",
                 ("section", sec.id, field.value),
                 unit,
-                t.bounds,
+                f.bounds,
                 initial,
                 key,
-                g,
+                group(key, branches),
                 scale,
             )
-
-    for t in config.trainables:
-        field = ModelField(t.field)
-        key, unit = _MODEL[field]
-        initial = _in(
-            {
-                ModelField.RA: config.ra,
-                ModelField.CM: config.cm,
-                ModelField.TEMPERATURE: config.temperature,
-                ModelField.V_INIT: config.v_init,
-            }[field],
-            unit,
-        )
-        branches = every
-        if field in (ModelField.RA, ModelField.CM):  # a section's own value wins
-            attr = field.value.lower()
-            branches = [
-                b
-                for b in every
-                if getattr(
-                    own[
-                        next(
-                            p.section for p in built.parts if built.index[p.id][0] == b
-                        )
-                    ],
-                    attr,
-                )
-                is None
-            ]
-        g = group(key, branches)
-        add(
-            f"model {field.value.lower()}",
-            ("model", field.value),
-            unit,
-            t.bounds,
-            initial,
-            key,
-            g,
-            [1.0] * len(branches),
-        )
-
-    def ion_branches(key: str, branches: list[int]) -> list[int]:
-        """The branches that hold ``key`` (a mechanism there reads it)."""
-        if key not in nodes.columns:
-            return []
-        held = set(nodes.loc[nodes[key].notna(), "global_branch_index"])
-        return [b for b in branches if b in held]
-
-    compartment_ions = [
-        (c.id, built.branches(c.id), c.ions) for c in cell.biophysics.compartments
-    ]
-    for where, branches, ions in compartment_ions:
-        for ion in ions:
-            for t in ion.trainables:
-                field = IonField(t.field)
-                attr, pattern, unit = _ION[field]
-                key = pattern.format(ion.ion)
-                g = group(key, ion_branches(key, branches))
-                add(
-                    f"{where} {ion.ion} {attr}",
-                    ("ion", where, ion.ion, field.value),
-                    unit,
-                    t.bounds,
-                    _in(getattr(ion, attr), unit),
-                    key,
-                    g,
-                    [1.0] * len(ion_branches(key, branches)),
-                )
-    for ion in config.ions:
-        for t in ion.trainables:
-            field = IonField(t.field)
-            attr, pattern, unit = _ION[field]
-            key = pattern.format(ion.ion)
-            mine = [  # where no compartment sets this value itself
-                b
-                for b in every
-                if not any(
-                    b in branches and getattr(i, attr) is not None
-                    for _, branches, ions in compartment_ions
-                    for i in ions
-                    if i.ion == ion.ion
-                )
-            ]
-            branches = ion_branches(key, mine)
-            g = group(key, branches)
-            add(
-                f"model {ion.ion} {attr}",
-                ("ion", "", ion.ion, field.value),
+        elif kind == K.MODEL:
+            assert f.model_field
+            field = ModelField(f.model_field)
+            key, unit = _MODEL[field]
+            initial = _in(
+                {
+                    ModelField.RA: config.ra,
+                    ModelField.CM: config.cm,
+                    ModelField.TEMPERATURE: config.temperature,
+                    ModelField.V_INIT: config.v_init,
+                }[field],
                 unit,
-                t.bounds,
-                _in(getattr(ion, attr), unit),
+            )
+            branches = every
+            if field in (ModelField.RA, ModelField.CM):  # a section's own value wins
+                attr = field.value.lower()
+                branches = [
+                    b for b in every if getattr(sections[owner(b)], attr) is None
+                ]
+            add(
+                f"model {field.value.lower()}",
+                ("model", field.value),
+                unit,
+                f.bounds,
+                initial,
                 key,
-                g,
+                group(key, branches),
+                [1.0] * len(branches),
+            )
+        else:
+            assert f.ion and f.ion_field
+            field = IonField(f.ion_field)
+            attr, pattern, unit = _ION[field]
+            key = pattern.format(f.ion)
+            if f.compartment is not None:
+                comp = compartments[f.compartment]
+                setting = next(i for i in comp.ions if i.ion == f.ion)
+                mine = built.branches(comp.id)
+                where = comp.id
+            else:
+                setting = next(i for i in config.ions if i.ion == f.ion)
+                mine = [  # where no compartment sets this value itself
+                    b
+                    for c in cell.biophysics.compartments
+                    if not any(
+                        i.ion == f.ion and getattr(i, attr) is not None for i in c.ions
+                    )
+                    for b in built.branches(c.id)
+                ]
+                where = "model"
+            branches = ion_branches(key, sorted(mine))
+            add(
+                f"{where} {f.ion} {attr}",
+                (
+                    "ion",
+                    "" if f.compartment is None else f.compartment,
+                    f.ion,
+                    field.value,
+                ),
+                unit,
+                f.bounds,
+                _in(getattr(setting, attr), unit),
+                key,
+                group(key, branches),
                 [1.0] * len(branches),
             )
     return out
@@ -379,6 +390,8 @@ def to_params(values: "jax.Array", ts: list[Trainable]) -> list[dict[str, "jax.A
     keys: dict[int, str] = {}
     for i, t in enumerate(ts):
         term = values[i] * jnp.asarray(t.scale)
+        if t.offset:
+            term = term + jnp.asarray(t.offset)
         sums[t.group] = term if t.group not in sums else sums[t.group] + term
         keys[t.group] = t.key
     return [{keys[g]: sums[g]} for g in sorted(sums)]
@@ -476,7 +489,7 @@ def phase_rate(
 def fitted_config(
     model: NeuronModel, values: dict[str, float], ts: list[Trainable]
 ) -> ModelConfigInput:
-    """The model's config with each trainable at its fitted value (still trainable, same bounds)."""
+    """The model's config with each free value at its fitted value."""
     config = model.config.as_input()
     (cell,) = config.cells or []
 

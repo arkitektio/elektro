@@ -17,14 +17,6 @@ fragment Section on Section {
     parentLocation
     childEnd
   }
-  trainables {
-    field
-    bounds {
-      lower
-      upper
-      transform
-    }
-  }
 }
 
 fragment SectionParamMap on SectionParamMap {
@@ -38,12 +30,6 @@ fragment SectionParamMap on SectionParamMap {
     expression
   }
   description
-  trainable
-  bounds {
-    lower
-    upper
-    transform
-  }
 }
 
 fragment Ion on Ion {
@@ -52,26 +38,12 @@ fragment Ion on Ion {
   reversalPotential
   internalConcentration
   externalConcentration
-  trainables {
-    field
-    bounds {
-      lower
-      upper
-      transform
-    }
-  }
 }
 
 fragment MechanismParam on MechanismParam {
   mechanism
   param
   value
-  trainable
-  bounds {
-    lower
-    upper
-    transform
-  }
 }
 
 fragment Compartment on Compartment {
@@ -133,14 +105,6 @@ fragment NeuronModel on NeuronModel {
     }
     mechanismParams {
       ...MechanismParam
-    }
-    trainables {
-      field
-      bounds {
-        lower
-        upper
-        transform
-      }
     }
   }
 }

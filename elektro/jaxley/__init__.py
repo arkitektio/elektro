@@ -1,6 +1,6 @@
 """Running and fitting models on Jaxley (``elektro[jaxley]``): differentiable, CPU + float64 by default."""
 
-from .build import JaxleyCell, build_cell
+from .build import FreeValueLike, JaxleyCell, build_cell
 from .fit import (
     Trainable,
     fitted_config,
@@ -15,6 +15,7 @@ from .fit import (
 from .simulate import arun_simulation, asimulate, simulate
 
 __all__ = [
+    "FreeValueLike",
     "JaxleyCell",
     "Trainable",
     "arun_simulation",

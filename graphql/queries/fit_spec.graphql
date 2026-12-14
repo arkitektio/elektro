@@ -1,0 +1,11 @@
+query GetFitSpec($id: ID!) {
+  fitSpec(id: $id) {
+    ...FitSpec
+  }
+}
+
+query ListFitSpecs($filter: FitSpecFilter, $pagination: OffsetPaginationInput) {
+  fitSpecs(filters: $filter, pagination: $pagination) {
+    ...FitSpec
+  }
+}

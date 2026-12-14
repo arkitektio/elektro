@@ -119,6 +119,11 @@ type AffineTransformation implements Transformation @key(fields: "id", resolvabl
   selector: Selector
 
   """
+  (a fitted model's edge to its fit spec) How the fit ran: optimizer, final loss, steps
+  """
+  fit: Fit
+
+  """
   The names of the input axes this edge's parameters are ordered by. `scale`, `translation` and the columns of `affine` follow this order -- which is the input system's axis order, NOT the reading layer's axis names, and the two differ often enough that indexing the arrays against them silently misplaces them. A BY_DIMENSION edge names only the subset of axes it acts on; the axes it does not name are the ones it leaves untouched
   """
   inputAxes: [String!]!
@@ -1051,7 +1056,7 @@ input BoundingBoxInput {
   max: [Float!]!
 }
 
-"""The range a trainable parameter is fitted in."""
+"""The range a fit keeps a value in."""
 type Bounds {
   """The lower bound."""
   lower: GenericQuantity!
@@ -1063,7 +1068,7 @@ type Bounds {
   transform: BoundsTransform!
 }
 
-"""The range a trainable parameter is fitted in."""
+"""The range a fit keeps a value in."""
 input BoundsInput {
   """The lower bound, a unit-bearing quantity."""
   lower: GenericQuantity!
@@ -1129,6 +1134,11 @@ type ByDimensionTransformation implements Transformation @key(fields: "id", reso
   Where along one axis this edge applies, or null for an edge that holds everywhere -- which is almost every edge. A per-channel correction is scoped to {axis: "c", index: 2}; several such edges over one axis are one piecewise map. A path query crosses a scoped edge only when it fixes that coordinate with `at`
   """
   selector: Selector
+
+  """
+  (a fitted model's edge to its fit spec) How the fit ran: optimizer, final loss, steps
+  """
+  fit: Fit
 
   """
   The names of the input axes this edge's parameters are ordered by. `scale`, `translation` and the columns of `affine` follow this order -- which is the input system's axis order, NOT the reading layer's axis names, and the two differ often enough that indexing the arrays against them silently misplaces them. A BY_DIMENSION edge names only the subset of axes it acts on; the axes it does not name are the ones it leaves untouched
@@ -2139,6 +2149,14 @@ input CreateExperimentInput {
   epoch: DateTime = null
 }
 
+"""A neuron model's values a fit may change, each with its bounds"""
+input CreateFitSpecInput {
+  neuronModel: ID!
+  name: String!
+  description: String = null
+  free: [FreeValueInput!]!
+}
+
 """
 Input for creating a new folder to organize array datasets, recording sessions and files
 """
@@ -2709,6 +2727,11 @@ enum DerivationSourceKind {
   A neuron model, through the space it owns: the direction a retuned model is derived from the one it was edited out of, and the direction a simulated trace is derived from the model that was integrated to compute it. A model's space carries one INDEX axis and nothing placeable, so this edge is always UNMAPPABLE -- it records where the data came from and claims no geometry. It names the *whole* model; which cell and section were recorded stays on the dataset's recording or stimulus site.
   """
   NEURON_MODEL
+
+  """
+  A fit spec, through the space it owns: the direction a fitted model is derived from the values it freed and their bounds. Always UNMAPPABLE, as a model's edge is.
+  """
+  FIT_SPEC
 }
 
 """
@@ -2742,6 +2765,14 @@ input DerivedFromInput {
   (NEURON_MODEL) The neuron model this data was computed from -- the model a trace was simulated from, or the model another model was edited out of
   """
   neuronModel: ID = null
+
+  """(FIT_SPEC) The fit spec a fitted model was fitted with"""
+  fitSpec: ID = null
+
+  """
+  (FIT_SPEC) How the fit ran: optimizer, final loss, steps. Kept on this edge
+  """
+  fit: FitInput = null
 
   """
   How this data's own space maps back into the source's -- any creatable kind; the rank check holds you to it. **Omit it and the edge is UNMAPPABLE**: naming a source records the lineage and claims no correspondence, which is the truth for a per-unit summary whose values are not at any sample. State IDENTITY for an in-place operation (a zero-phase filter), TRANSLATION for a window or for a causal filter's group delay, SCALE for a decimation, BY_DIMENSION for a reduction that drops an axis (a mean over channels). Only a mappable edge carries placement: derived data sits where its source sits exactly when it says how
@@ -3328,6 +3359,11 @@ type FieldTransformation implements Transformation @key(fields: "id", resolvable
   selector: Selector
 
   """
+  (a fitted model's edge to its fit spec) How the fit ran: optimizer, final loss, steps
+  """
+  fit: Fit
+
+  """
   The names of the input axes this edge's parameters are ordered by. `scale`, `translation` and the columns of `affine` follow this order -- which is the input system's axis order, NOT the reading layer's axis names, and the two differ often enough that indexing the arrays against them silently misplaces them. A BY_DIMENSION edge names only the subset of axes it acts on; the axes it does not name are the ones it leaves untouched
   """
   inputAxes: [String!]!
@@ -3762,6 +3798,114 @@ input FinishZarrUploadInput {
   valid: Boolean! = true
 }
 
+"""How a fitted model was fitted"""
+type Fit {
+  """The optimizer and its settings"""
+  optimizer: String!
+
+  """The loss the fit ended at"""
+  loss: Float!
+
+  """How many optimizer steps it took"""
+  steps: Int!
+}
+
+"""How a fitted model was fitted, recorded on its edge to the fit spec"""
+input FitInput {
+  optimizer: String!
+  loss: Float!
+  steps: Int!
+}
+
+"""
+Which values of a neuron model a fit may change, and the bounds it keeps each in. The model stays one set of values; a fitted model derives from its parent, its target and this spec
+"""
+type FitSpec {
+  id: ID!
+  name: String!
+  description: String
+
+  """sha256 of the model's hash and the free values"""
+  hash: String!
+  creator: User
+  createdAt: DateTime!
+
+  """The model whose values it frees"""
+  neuronModel: NeuronModel!
+
+  """The space this spec owns, so a fitted model's lineage can name it"""
+  coordinateSystem: CoordinateSystem!
+
+  """The free values, in the order of a fit's value vector"""
+  free: [FreeValue!]!
+}
+
+"""
+What deleting a fit spec would cost, without deleting it: the fitted models that would lose their link to it
+"""
+type FitSpecDeletePreflight {
+  """The fit spec"""
+  target: ID!
+
+  """
+  The models fitted with it. They stay, but lose their edge to it and the fit (optimizer, loss, steps) recorded there
+  """
+  unlinked: [NeuronModel!]!
+}
+
+"""
+The fields a FIT_SPEC derivation reads. Published for codegen; the wire type is the flat DerivedFromInput
+"""
+input FitSpecDerivedFromInput @unionElementOf(union: "DerivedFromInput", discriminator: "kind", key: "FIT_SPEC") {
+  kind: DerivationSourceKind! = FIT_SPEC
+  transform: TransformInput = null
+  valueRelation: ValueRelation = null
+  fitSpec: ID!
+  fit: FitInput = null
+}
+
+input FitSpecFilter {
+  ids: [ID!]
+  search: String
+  id: ID
+  name: StrFilterLookup
+  hash: StrFilterLookup
+  AND: FitSpecFilter
+  OR: FitSpecFilter
+  NOT: FitSpecFilter
+  DISTINCT: Boolean
+
+  """Only the specs of this neuron model"""
+  neuronModel: ID
+}
+
+input FitSpecOrder @oneOf {
+  id: Ordering
+  createdAt: Ordering
+}
+
+"""Which kind of config value a fit spec frees"""
+enum FitTargetKind {
+  """
+  A compartment's mechanism parameter (cell, compartment, mechanism, param; a linear one names its end)
+  """
+  SECTION_PARAM
+
+  """A model-wide mechanism parameter (mechanism, param)"""
+  MECHANISM_PARAM
+
+  """A section's length, diameter, ra or cm (cell, section, sectionField)"""
+  SECTION
+
+  """The model's ra, cm, temperature or v_init (modelField)"""
+  MODEL
+
+  """
+  An ion value, model-wide or a compartment's (ion, ionField; cell and compartment for a compartment's)
+  """
+  ION
+}
+
 """
 A folder is a collection of the things elektro stores. It mimics a folder in a file system and is the top-level container for organising data.
 """
@@ -3882,6 +4026,84 @@ input FolderOrder @oneOf {
   createdAt: Ordering
   name: Ordering
   id: Ordering
+}
+
+"""One config value a fit may change"""
+type FreeValue {
+  """Which kind of value it is."""
+  kind: FitTargetKind!
+
+  """The cell."""
+  cell: String
+
+  """The compartment."""
+  compartment: String
+
+  """The mechanism."""
+  mechanism: String
+
+  """The mechanism's parameter."""
+  param: String
+
+  """The end of a linear distribution."""
+  end: LinearEnd
+
+  """The section."""
+  section: String
+
+  """Which value of the section."""
+  sectionField: SectionField
+
+  """Which model-wide value."""
+  modelField: ModelField
+
+  """The ion species."""
+  ion: String
+
+  """Which value of the ion."""
+  ionField: IonField
+
+  """The range a fit keeps it in."""
+  bounds: Bounds!
+}
+
+"""One config value a fit may change: `kind` says which fields name it"""
+input FreeValueInput {
+  """Which kind of value it is."""
+  kind: FitTargetKind!
+
+  """The cell."""
+  cell: String = null
+
+  """The compartment."""
+  compartment: String = null
+
+  """The mechanism."""
+  mechanism: String = null
+
+  """The mechanism's parameter."""
+  param: String = null
+
+  """The end of a linear distribution; required for one."""
+  end: LinearEnd = null
+
+  """The section."""
+  section: String = null
+
+  """Which value of the section."""
+  sectionField: SectionField = null
+
+  """Which model-wide value."""
+  modelField: ModelField = null
+
+  """The ion species."""
+  ion: String = null
+
+  """Which value of the ion."""
+  ionField: IonField = null
+
+  """The range a fit keeps it in."""
+  bounds: BoundsInput!
 }
 
 """A quantity of frequency (``"50 Hz"``, ``"1 kHz"``)."""
@@ -4167,6 +4389,11 @@ type IdentityTransformation implements Transformation @key(fields: "id", resolva
   selector: Selector
 
   """
+  (a fitted model's edge to its fit spec) How the fit ran: optimizer, final loss, steps
+  """
+  fit: Fit
+
+  """
   The names of the input axes this edge's parameters are ordered by. `scale`, `translation` and the columns of `affine` follow this order -- which is the input system's axis order, NOT the reading layer's axis names, and the two differ often enough that indexing the arrays against them silently misplaces them. A BY_DIMENSION edge names only the subset of axes it acts on; the axes it does not name are the ones it leaves untouched
   """
   inputAxes: [String!]!
@@ -4277,9 +4504,6 @@ type Ion {
   The extracellular concentration for this ion (NEURON <ion>o, e.g. nao).
   """
   externalConcentration: Concentration
-
-  """The values a fit may change."""
-  trainables: [IonTrainable!]!
 }
 
 """An ion value a fit may change"""
@@ -4317,35 +4541,12 @@ input IonInput {
   The extracellular concentration for this ion (NEURON <ion>o, e.g. nao).
   """
   externalConcentration: Concentration = null
-
-  """
-  The values a fit may change: set ones only; a reversal under FIXED_REVERSAL, an internal concentration not under ACCUMULATED.
-  """
-  trainables: [IonTrainableInput!]! = []
 }
 
 enum IonStyle {
   FIXED_REVERSAL
   NERNST
   ACCUMULATED
-}
-
-"""An ion value a fit may change."""
-type IonTrainable {
-  """Which value is trainable."""
-  field: IonField!
-
-  """The range a fit keeps it in."""
-  bounds: Bounds!
-}
-
-"""An ion value a fit may change."""
-input IonTrainableInput {
-  """Which value is trainable."""
-  field: IonField!
-
-  """The range a fit keeps it in."""
-  bounds: BoundsInput!
 }
 
 """
@@ -4508,6 +4709,12 @@ type LineageGraph {
   edges: [Transformation!]!
 }
 
+"""Which end of a linear distribution a fit frees"""
+enum LinearEnd {
+  PROXIMAL
+  DISTAL
+}
+
 """
 Record a link between a file and the data it encodes, after both already exist. Two shapes, one per direction: name a `file` plus `sourceOf` to record what that file was written from, or name one container plus `sourceFiles` to record which files it was produced from
 """
@@ -4579,6 +4786,11 @@ type MapAxisTransformation implements Transformation @key(fields: "id", resolvab
   Where along one axis this edge applies, or null for an edge that holds everywhere -- which is almost every edge. A per-channel correction is scoped to {axis: "c", index: 2}; several such edges over one axis are one piecewise map. A path query crosses a scoped edge only when it fixes that coordinate with `at`
   """
   selector: Selector
+
+  """
+  (a fitted model's edge to its fit spec) How the fit ran: optimizer, final loss, steps
+  """
+  fit: Fit
 
   """The names of the input axes, positionally matched to `outputAxes`"""
   inputAxes: [String!]!
@@ -4689,12 +4901,6 @@ type MechanismParam {
 
   """Description of the parameter"""
   description: String
-
-  """Whether a fit may change it."""
-  trainable: Boolean!
-
-  """The range a fit keeps it in."""
-  bounds: Bounds
 }
 
 """
@@ -4714,12 +4920,6 @@ input MechanismParamInput {
 
   """Description of the parameter"""
   description: String = null
-
-  """Whether a fit may change it (where no compartment sets it itself)."""
-  trainable: Boolean! = false
-
-  """The range a fit keeps it in. Required when trainable."""
-  bounds: BoundsInput = null
 }
 
 """A parameter a mechanism declares"""
@@ -4909,9 +5109,6 @@ type ModelConfig {
 
   """An optional label for the model configuration."""
   label: String
-
-  """The model-wide values a fit may change."""
-  trainables: [ModelTrainable!]!
 }
 
 """Input for the configuration of a model."""
@@ -4955,11 +5152,6 @@ input ModelConfigInput {
 
   """An optional label for the model configuration."""
   label: String = null
-
-  """
-  The model-wide values a fit may change: ra and cm (set ones, where a section has none of its own), temperature, v_init.
-  """
-  trainables: [ModelTrainableInput!]! = []
 }
 
 """A model-wide value a fit may change"""
@@ -4968,24 +5160,6 @@ enum ModelField {
   CM
   TEMPERATURE
   V_INIT
-}
-
-"""A model-wide value a fit may change."""
-type ModelTrainable {
-  """Which value is trainable."""
-  field: ModelField!
-
-  """The range a fit keeps it in."""
-  bounds: Bounds!
-}
-
-"""A model-wide value a fit may change."""
-input ModelTrainableInput {
-  """Which value is trainable."""
-  field: ModelField!
-
-  """The range a fit keeps it in."""
-  bounds: BoundsInput!
 }
 
 type ModelWorkspace {
@@ -5223,6 +5397,11 @@ type Mutation {
   """Create a new neuron model"""
   createNeuronModel(input: CreateNeuronModelInput!): NeuronModel! @auth(required_scopes: ["elektro_models"], any_role_of: ["elektro_editor", "elektro_modeler"])
 
+  """
+  Say which values of a neuron model a fit may change, each within bounds. Idempotent: the same values of the same model return the existing spec
+  """
+  createFitSpec(input: CreateFitSpecInput!): FitSpec! @auth(required_scopes: ["elektro_models"], any_role_of: ["elektro_editor", "elektro_modeler"])
+
   """Delete an existing model collection"""
   deleteModelCollection(input: DeleteInput!): ID! @auth(required_scopes: ["elektro_models"], any_role_of: ["elektro_editor", "elektro_modeler"])
 
@@ -5235,8 +5414,11 @@ type Mutation {
   """Delete an existing mechanism"""
   deleteMechanism(input: DeleteMechanismInput!): ID! @auth(required_scopes: ["elektro_models"], any_role_of: ["elektro_editor", "elektro_modeler"])
 
-  """Delete an existing neuron model"""
+  """Delete an existing neuron model and its fit specs"""
   deleteNeuronModel(input: DeleteInput!): ID! @auth(required_scopes: ["elektro_models"], any_role_of: ["elektro_editor", "elektro_modeler"])
+
+  """Delete a fit spec"""
+  deleteFitSpec(input: DeleteInput!): ID! @auth(required_scopes: ["elektro_models"], any_role_of: ["elektro_editor", "elektro_modeler"])
 
   """
   Delete an experiment and its layers. Its world and everything drawn in it stay
@@ -5532,6 +5714,9 @@ type NeuronModel @identified(by: "@elektro/neuronmodel") {
   modelCollections(filters: ModelCollectionFilter, ordering: [ModelCollectionOrder!]! = [], pagination: OffsetPaginationInput): [ModelCollection!]
   mappings(filters: WorkspaceMappingFilter, ordering: [WorkspaceMappingOrder!]! = [], pagination: OffsetPaginationInput): [WorkspaceMapping!]!
   provenanceEntries(pagination: OffsetPaginationInput): [ProvenanceEntry!]!
+
+  """The fit specs freeing values of this model"""
+  fitSpecs(filters: FitSpecFilter, ordering: [FitSpecOrder!]! = [], pagination: OffsetPaginationInput): [FitSpec!]!
 
   """
   The array datasets computed by integrating this model: those carrying a `simulation` anchor on it, in the viewer's organization. A run is its clock: the outputs of one run are those timed onto one clock
@@ -6042,6 +6227,12 @@ type Query {
   mechanisms(filters: MechanismFilter, ordering: [MechanismOrder!]! = [], pagination: OffsetPaginationInput): [Mechanism!]! @auth(required_scopes: ["elektro_read"])
   mechanism(id: ID!): Mechanism! @auth(required_scopes: ["elektro_read"])
 
+  """List fit specs: which values of a model a fit may change"""
+  fitSpecs(filters: FitSpecFilter, ordering: [FitSpecOrder!]! = [], pagination: OffsetPaginationInput): [FitSpec!]! @auth(required_scopes: ["elektro_read"])
+
+  """Get one fit spec"""
+  fitSpec(id: ID!): FitSpec! @auth(required_scopes: ["elektro_read"])
+
   """Get a single coordinate system by ID"""
   coordinateSystem(
     """The unique identifier of an object"""
@@ -6074,6 +6265,11 @@ type Query {
   List everything filed in a folder: its sub-folders, files, array, table and sparse datasets and annotation collections
   """
   children(parent: ID!, filters: FolderChildrenFilter = null, pagination: ChildrenPaginationInput = null, order: ChildrenOrder = null): [FolderChild!]! @auth(required_scopes: ["elektro_read"])
+
+  """
+  What deleting a fit spec would cost, without deleting it: the fitted models whose link to it, and the fit recorded there, the delete would erase
+  """
+  preflightDeleteFitSpec(id: ID!): FitSpecDeletePreflight! @auth(required_scopes: ["elektro_read"])
 
   """Returns a list of cells in a model"""
   cells(
@@ -6354,7 +6550,7 @@ input RequestZarrUploadInput {
 """
 A piece of data living in a coordinate system. Data belongs to a space; the space belongs to nobody
 """
-union Resident = ArrayDataset | DataArray | Lens | TableDataset | AnnotationCollection | SparseDataset | NeuronModel
+union Resident = ArrayDataset | DataArray | Lens | TableDataset | AnnotationCollection | SparseDataset | NeuronModel | FitSpec
 
 """
 An axial resistivity (NEURON ``Ra``; ``"35.4 ohm*cm"``, ``"100 ohm*cm"``).
@@ -6450,6 +6646,11 @@ type RotationTransformation implements Transformation @key(fields: "id", resolva
   Where along one axis this edge applies, or null for an edge that holds everywhere -- which is almost every edge. A per-channel correction is scoped to {axis: "c", index: 2}; several such edges over one axis are one piecewise map. A path query crosses a scoped edge only when it fixes that coordinate with `at`
   """
   selector: Selector
+
+  """
+  (a fitted model's edge to its fit spec) How the fit ran: optimizer, final loss, steps
+  """
+  fit: Fit
 
   """
   The names of the input axes this edge's parameters are ordered by. `scale`, `translation` and the columns of `affine` follow this order -- which is the input system's axis order, NOT the reading layer's axis names, and the two differ often enough that indexing the arrays against them silently misplaces them. A BY_DIMENSION edge names only the subset of axes it acts on; the axes it does not name are the ones it leaves untouched
@@ -6576,6 +6777,11 @@ type ScaleTransformation implements Transformation @key(fields: "id", resolvable
   selector: Selector
 
   """
+  (a fitted model's edge to its fit spec) How the fit ran: optimizer, final loss, steps
+  """
+  fit: Fit
+
+  """
   The names of the input axes this edge's parameters are ordered by. `scale`, `translation` and the columns of `affine` follow this order -- which is the input system's axis order, NOT the reading layer's axis names, and the two differ often enough that indexing the arrays against them silently misplaces them. A BY_DIMENSION edge names only the subset of axes it acts on; the axes it does not name are the ones it leaves untouched
   """
   inputAxes: [String!]!
@@ -6667,9 +6873,6 @@ type Section {
   The connection to this section's parent section. None for the root section of the cell.
   """
   parent: Connection
-
-  """The values a fit may change."""
-  trainables: [SectionTrainable!]!
 }
 
 type SectionDominance {
@@ -6748,11 +6951,6 @@ input SectionInput {
   The connection to this section's parent section. None for the root section of the cell.
   """
   parent: ConnectionInput = null
-
-  """
-  The values a fit may change: length or diameter of a stylized section (not coords), or its own ra or cm.
-  """
-  trainables: [SectionTrainableInput!]! = []
 }
 
 """
@@ -6772,12 +6970,6 @@ type SectionParamMap {
 
   """Description of the parameter"""
   description: String
-
-  """Whether a fit may change it."""
-  trainable: Boolean!
-
-  """The range a fit keeps it in."""
-  bounds: Bounds
 }
 
 """
@@ -6797,36 +6989,6 @@ input SectionParamMapInput {
 
   """Description of the parameter"""
   description: String = null
-
-  """
-  Whether a fit may change this parameter (a linear one: both ends, within the same bounds).
-  """
-  trainable: Boolean! = false
-
-  """The range a fit keeps it in. Required when trainable."""
-  bounds: BoundsInput = null
-}
-
-"""
-A section value a fit may change. A trained length or diameter keeps the segment count as built.
-"""
-type SectionTrainable {
-  """Which value is trainable."""
-  field: SectionField!
-
-  """The range a fit keeps it in."""
-  bounds: Bounds!
-}
-
-"""
-A section value a fit may change. A trained length or diameter keeps the segment count as built.
-"""
-input SectionTrainableInput {
-  """Which value is trainable."""
-  field: SectionField!
-
-  """The range a fit keeps it in."""
-  bounds: BoundsInput!
 }
 
 """Where along one axis a transformation applies"""
@@ -6880,6 +7042,11 @@ type SequenceTransformation implements Transformation @key(fields: "id", resolva
   Where along one axis this edge applies, or null for an edge that holds everywhere -- which is almost every edge. A per-channel correction is scoped to {axis: "c", index: 2}; several such edges over one axis are one piecewise map. A path query crosses a scoped edge only when it fixes that coordinate with `at`
   """
   selector: Selector
+
+  """
+  (a fitted model's edge to its fit spec) How the fit ran: optimizer, final loss, steps
+  """
+  fit: Fit
 
   """
   The names of the input axes this edge's parameters are ordered by. `scale`, `translation` and the columns of `affine` follow this order -- which is the input system's axis order, NOT the reading layer's axis names, and the two differ often enough that indexing the arrays against them silently misplaces them. A BY_DIMENSION edge names only the subset of axes it acts on; the axes it does not name are the ones it leaves untouched
@@ -8178,6 +8345,11 @@ interface Transformation {
   selector: Selector
 
   """
+  (a fitted model's edge to its fit spec) How the fit ran: optimizer, final loss, steps
+  """
+  fit: Fit
+
+  """
   The names of the input axes this edge's parameters are ordered by. `scale`, `translation` and the columns of `affine` follow this order -- which is the input system's axis order, NOT the reading layer's axis names, and the two differ often enough that indexing the arrays against them silently misplaces them. A BY_DIMENSION edge names only the subset of axes it acts on; the axes it does not name are the ones it leaves untouched
   """
   inputAxes: [String!]!
@@ -8235,6 +8407,11 @@ type TranslationTransformation implements Transformation @key(fields: "id", reso
   Where along one axis this edge applies, or null for an edge that holds everywhere -- which is almost every edge. A per-channel correction is scoped to {axis: "c", index: 2}; several such edges over one axis are one piecewise map. A path query crosses a scoped edge only when it fixes that coordinate with `at`
   """
   selector: Selector
+
+  """
+  (a fitted model's edge to its fit spec) How the fit ran: optimizer, final loss, steps
+  """
+  fit: Fit
 
   """
   The names of the input axes this edge's parameters are ordered by. `scale`, `translation` and the columns of `affine` follow this order -- which is the input system's axis order, NOT the reading layer's axis names, and the two differ often enough that indexing the arrays against them silently misplaces them. A BY_DIMENSION edge names only the subset of axes it acts on; the axes it does not name are the ones it leaves untouched
@@ -8316,6 +8493,11 @@ type UnmappableTransformation implements Transformation @key(fields: "id", resol
   Where along one axis this edge applies, or null for an edge that holds everywhere -- which is almost every edge. A per-channel correction is scoped to {axis: "c", index: 2}; several such edges over one axis are one piecewise map. A path query crosses a scoped edge only when it fixes that coordinate with `at`
   """
   selector: Selector
+
+  """
+  (a fitted model's edge to its fit spec) How the fit ran: optimizer, final loss, steps
+  """
+  fit: Fit
 
   """
   The names of the input axes this edge's parameters are ordered by. `scale`, `translation` and the columns of `affine` follow this order -- which is the input system's axis order, NOT the reading layer's axis names, and the two differ often enough that indexing the arrays against them silently misplaces them. A BY_DIMENSION edge names only the subset of axes it acts on; the axes it does not name are the ones it leaves untouched
