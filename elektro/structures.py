@@ -14,6 +14,7 @@ from elektro.api.schema import (
     CoordinateSystem,
     Experiment,
     File,
+    FitSpec,
     Folder,
     Lens,
     ModelCollection,
@@ -23,6 +24,7 @@ from elektro.api.schema import (
     SearchCoordinateSystemsQuery,
     SearchExperimentsQuery,
     SearchFilesQuery,
+    SearchFitSpecsQuery,
     SearchFoldersQuery,
     SearchModelCollectionQuery,
     SearchNeuronModelsQuery,
@@ -112,6 +114,12 @@ async def expand_coordinate_system(id: str, elektro: Elektro) -> CoordinateSyste
 async def expand_neuron_model(id: str, elektro: Elektro) -> NeuronModel:
     """A neuron model, by id."""
     return await elektro.aget_neuron_model(id)
+
+
+@structure("@elektro/fitspec", widget=_search(SearchFitSpecsQuery))
+async def expand_fit_spec(id: str, elektro: Elektro) -> FitSpec:
+    """A fit spec, by id."""
+    return await elektro.aget_fit_spec(id)
 
 
 # `@elektro/folder`, the identifier the elektro service declares it hosts. (A

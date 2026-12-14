@@ -3126,6 +3126,7 @@ class FitSpecCoordinateSystem(CoordinateSystemTrait, BaseModel):
 
 class FitSpec(ElektroFetchable, BaseModel):
     """Which values of a neuron model a fit may change, and the bounds it keeps each in. The model stays one set of values; a fitted model derives from its parent, its target and this spec"""
+    __identifier__: ClassVar[Literal['@elektro/fitspec']] = '@elektro/fitspec'
     typename: Literal['FitSpec'] = Field(alias='__typename', default='FitSpec', exclude=True)
     id: ID
     name: str
@@ -5549,6 +5550,27 @@ class ListFitSpecsQuery(BaseModel):
     class Meta:
         """Meta class for ListFitSpecs """
         document = 'fragment FreeValue on FreeValue {\n  kind\n  cell\n  compartment\n  mechanism\n  param\n  end\n  section\n  sectionField\n  modelField\n  ion\n  ionField\n  bounds {\n    lower\n    upper\n    transform\n    __typename\n  }\n  __typename\n}\n\nfragment FitSpec on FitSpec {\n  id\n  name\n  description\n  hash\n  neuronModel {\n    id\n    __typename\n  }\n  coordinateSystem {\n    id\n    __typename\n  }\n  free {\n    ...FreeValue\n    __typename\n  }\n  __typename\n}\n\nquery ListFitSpecs($filter: FitSpecFilter, $pagination: OffsetPaginationInput) {\n  fitSpecs(filters: $filter, pagination: $pagination) {\n    ...FitSpec\n    __typename\n  }\n}'
+
+class SearchFitSpecsQueryOptions(BaseModel):
+    """Which values of a neuron model a fit may change, and the bounds it keeps each in. The model stays one set of values; a fitted model derives from its parent, its target and this spec"""
+    __identifier__: ClassVar[Literal['@elektro/fitspec']] = '@elektro/fitspec'
+    typename: Literal['FitSpec'] = Field(alias='__typename', default='FitSpec', exclude=True)
+    value: ID
+    label: str
+
+class SearchFitSpecsQuery(BaseModel):
+    """No documentation found for this operation."""
+    options: list[SearchFitSpecsQueryOptions]
+    'List fit specs: which values of a model a fit may change'
+
+    class Arguments(BaseModel):
+        """Arguments for SearchFitSpecs """
+        search: str | None = Field(default=None)
+        values: list[ID] | None = Field(default=None)
+
+    class Meta:
+        """Meta class for SearchFitSpecs """
+        document = 'query SearchFitSpecs($search: String, $values: [ID!]) {\n  options: fitSpecs(\n    filters: {name: {contains: $search}, ids: $values}\n    pagination: {limit: 10}\n  ) {\n    value: id\n    label: name\n    __typename\n  }\n}'
 
 class GetFolderQuery(BaseModel):
     """No documentation found for this operation."""
@@ -14639,6 +14661,46 @@ Returns:
         if pagination is not UNSET:
             variables['pagination'] = pagination
         return self.execute(ListFitSpecsQuery, variables, task=task).fit_specs
+
+    async def asearch_fit_specs(self, search: str | None | UnsetType=UNSET, values: list[IDCoercible] | None | UnsetType=UNSET, task: TaskLike | None=None) -> list[SearchFitSpecsQueryOptions]:
+        """SearchFitSpecs 
+
+List fit specs: which values of a model a fit may change
+
+Args:
+    search (str | None, optional): No description. 
+    values (list[ID] | None, optional): No description. 
+    task (rath.task.TaskLike, optional): The task this call is made for; the ambient one by default.
+
+Returns:
+    list[SearchFitSpecsQueryFitSpecs]
+"""
+        variables: dict[str, builtins.object] = {}
+        if search is not UNSET:
+            variables['search'] = search
+        if values is not UNSET:
+            variables['values'] = values
+        return (await self.aexecute(SearchFitSpecsQuery, variables, task=task)).options
+
+    def search_fit_specs(self, search: str | None | UnsetType=UNSET, values: list[IDCoercible] | None | UnsetType=UNSET, task: TaskLike | None=None) -> list[SearchFitSpecsQueryOptions]:
+        """SearchFitSpecs 
+
+List fit specs: which values of a model a fit may change
+
+Args:
+    search (str | None, optional): No description. 
+    values (list[ID] | None, optional): No description. 
+    task (rath.task.TaskLike, optional): The task this call is made for; the ambient one by default.
+
+Returns:
+    list[SearchFitSpecsQueryFitSpecs]
+"""
+        variables: dict[str, builtins.object] = {}
+        if search is not UNSET:
+            variables['search'] = search
+        if values is not UNSET:
+            variables['values'] = values
+        return self.execute(SearchFitSpecsQuery, variables, task=task).options
 
     async def aget_folder(self, id: IDCoercible, task: TaskLike | None=None) -> Folder:
         """GetFolder 

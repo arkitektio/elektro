@@ -9,3 +9,13 @@ query ListFitSpecs($filter: FitSpecFilter, $pagination: OffsetPaginationInput) {
     ...FitSpec
   }
 }
+
+query SearchFitSpecs($search: String, $values: [ID!]) {
+  options: fitSpecs(
+    filters: { name: { contains: $search }, ids: $values }
+    pagination: { limit: 10 }
+  ) {
+    value: id
+    label: name
+  }
+}

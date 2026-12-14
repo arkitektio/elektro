@@ -3820,7 +3820,7 @@ input FitInput {
 """
 Which values of a neuron model a fit may change, and the bounds it keeps each in. The model stays one set of values; a fitted model derives from its parent, its target and this spec
 """
-type FitSpec {
+type FitSpec @identified(by: "@elektro/fitspec") {
   id: ID!
   name: String!
   description: String

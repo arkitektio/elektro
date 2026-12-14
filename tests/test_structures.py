@@ -28,6 +28,7 @@ IDENTIFIERS = {
     "@elektro/folder",
     "@elektro/experiment",
     "@elektro/file",
+    "@elektro/fitspec",
     "@elektro/lens",
     "@elektro/modelcollection",
     "@elektro/neuronmodel",
