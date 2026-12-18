@@ -490,3 +490,25 @@ def test_a_trained_value_runs_as_the_built_value(case: str) -> None:
     )
     expected = _model(patch=lambda raw: patch(raw, trained)).config.as_input()
     assert written.model_dump(mode="json") == expected.model_dump(mode="json")
+
+
+def test_a_cell_can_be_traced_twice() -> None:
+    """A fit differentiates one cell more than once; the first trace must not leak into the next."""
+    pytest.importorskip("jaxley")
+    import jax
+    import jax.numpy as jnp
+
+    from elektro.jaxley import build_cell, integrate, to_params, trainables
+
+    patch, free, start, _ = TRAINED["linear-one-end"]
+    model = _model(patch=lambda raw: patch(raw, start))
+    built = build_cell(model, free)
+    ts = trainables(model, free, built)
+    built.at("soma", 0.5).record("v", verbose=False)
+
+    def end_v(values: jax.Array) -> jax.Array:
+        return integrate(built, to_params(values, ts), 0.025, t_max=1.0)[0, -1]
+
+    values = jnp.asarray(start)
+    assert jnp.isfinite(jax.jit(end_v)(values))
+    assert jnp.isfinite(jax.jit(jax.grad(end_v))(values)).all()

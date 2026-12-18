@@ -10,7 +10,7 @@ bounds. Run values through `integrate`, which starts the channels at their stead
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from kanne.scalars import GenericQuantity
 
@@ -23,11 +23,13 @@ from elektro.api.schema import (
     NeuronModel,
     SectionField,
 )
+from elektro.fitting import Evaluation, FitStep
 
 from .build import FreeValueLike, JaxleyCell, _Bounds, _length_um, _value_of
 
 if TYPE_CHECKING:
     import jax
+    import optax
     from jaxley.modules.base import Module
 
 
@@ -364,8 +366,11 @@ def to_values(u: "jax.Array", ts: list[Trainable]) -> "jax.Array":
     lo = jnp.asarray([t.lower for t in ts])
     hi = jnp.asarray([t.upper for t in ts])
     log = jnp.asarray([t.log for t in ts])
+    # The log branch is differentiated for linear bounds too: give it a ratio it can take (theirs
+    # may be infinite or negative), or their gradient is NaN.
+    ratio = jnp.where(log, hi, 1.0) / jnp.where(log, lo, 1.0)
     s = sigmoid(u)
-    return jnp.where(log, lo * (hi / lo) ** s, lo + (hi - lo) * s)
+    return jnp.where(log, lo * ratio**s, lo + (hi - lo) * s)
 
 
 def to_unconstrained(values: "jax.Array", ts: list[Trainable]) -> "jax.Array":
@@ -380,6 +385,77 @@ def to_unconstrained(values: "jax.Array", ts: list[Trainable]) -> "jax.Array":
     )
     s = jnp.clip(s, 1e-6, 1 - 1e-6)
     return jnp.log(s / (1 - s))
+
+
+def normalized_mse(prediction: "jax.Array", target: "jax.Array") -> "jax.Array":
+    """The mean squared error over the target's mean square: 1 is as bad as predicting 0."""
+    import jax.numpy as jnp
+
+    return jnp.mean((prediction - target) ** 2) / jnp.mean(target**2)
+
+
+def compare(
+    predict: "Callable[[jax.Array], tuple[jax.Array, jax.Array]]",
+    target: "jax.Array",
+    loss: "Callable[[jax.Array, jax.Array], jax.Array]" = normalized_mse,
+) -> "Callable[[jax.Array], Evaluation]":
+    """An objective for `minimize`: ``loss(prediction, target)``, one number per target row.
+
+    ``predict`` maps the values to the predictions and their Jacobian, (rows, values). For a
+    prediction that should not be kept per step (a trace), write the objective itself.
+    """
+    import jax
+
+    def objective(values: "jax.Array") -> Evaluation:
+        prediction, jac = predict(values)
+        value, slope = jax.value_and_grad(loss)(prediction, target)
+        return Evaluation(value, slope @ jac, prediction)
+
+    return objective
+
+
+def minimize(
+    objective: "Callable[[jax.Array], Evaluation]",
+    ts: list[Trainable],
+    steps: int,
+    optimizer: "optax.GradientTransformation | None" = None,
+    on_step: Callable[[int, FitStep], None] | None = None,
+) -> list[FitStep]:
+    """Follow the objective's gradient from the model's values, inside the bounds.
+
+    ``objective`` gets the values in the trainables' units. Returns ``steps + 1`` steps: the
+    start, then the values after each update, so the last is the fitted model. ``optimizer``
+    (Adam at 0.1 by default) steps in the unconstrained values, see `to_values`.
+    """
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+    import optax
+
+    def evaluate(u: "jax.Array") -> "tuple[FitStep, jax.Array]":
+        values, back = jax.vjp(lambda u: to_values(u, ts), u)
+        e = objective(values)
+        step = FitStep(
+            loss=float(e.loss),
+            values=tuple(np.asarray(values).tolist()),
+            predictions=tuple(np.asarray(e.predictions).tolist()),
+            terms={k: float(v) for k, v in e.terms.items()},
+        )
+        return step, back(jnp.asarray(e.gradient, values.dtype))[0]
+
+    optimizer = optimizer or optax.adam(0.1)
+    u = to_unconstrained(jnp.asarray([t.initial for t in ts]), ts)
+    state = optimizer.init(u)
+    history: list[FitStep] = []
+    for k in range(steps + 1):
+        step, gradient = evaluate(u)
+        history.append(step)
+        if on_step:
+            on_step(k, step)
+        if k < steps:
+            updates, state = optimizer.update(gradient, state)
+            u = cast("jax.Array", optax.apply_updates(u, updates))
+    return history
 
 
 def to_params(values: "jax.Array", ts: list[Trainable]) -> list[dict[str, "jax.Array"]]:
@@ -411,6 +487,8 @@ def initial_states(
         query_channel_states_and_params,
     )
 
+    # An earlier trace left its own arrays on the cell; jx.integrate refreshes them, but only later.
+    cell.to_jax()
     pstate = params_to_pstate(params, cell.indices_set_by_trainables)
     all_params = cell.get_all_parameters(pstate)
     built = cell.get_all_states(pstate)

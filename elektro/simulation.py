@@ -7,6 +7,7 @@ engines' runs of one model comparable.
 
 import math
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -23,6 +24,7 @@ from elektro.api.schema import (
     CoordinateSystem,
     NeuronModel,
     NeuronModelConfig,
+    NeuronModelDerivedFromInput,
     RecordingKind,
     RecordingSiteInput,
     SamplingInput,
@@ -309,6 +311,7 @@ async def aupload_trace(
     name: str,
     site: RecordingSiteInput | StimulusSiteInput,
     simulation: SimulationStateInput | None = None,
+    derived_from: Sequence[NeuronModelDerivedFromInput] | None = None,
 ) -> ArrayDataset:
     """One array as an `ArrayDataset`: unit, site and run state on its whole-dataset anchor."""
     is_recording = isinstance(site, RecordingSiteInput)
@@ -326,13 +329,22 @@ async def aupload_trace(
                 simulation=simulation,
             )
         ],
+        derived_from=derived_from,
     )
 
 
 async def apublish_simulation(
-    elektro: "Elektro", result: SimulationResults
+    elektro: "Elektro",
+    result: SimulationResults,
+    derived_from: Sequence[NeuronModelDerivedFromInput] | None = None,
+    stimuli: bool = True,
 ) -> PublishedRun:
-    """One dataset per trace, timed onto one new clock (milliseconds, a sampling law from 0)."""
+    """One dataset per trace, timed onto one new clock (milliseconds, a sampling law from 0).
+
+    Every recording names the model it ran. ``derived_from`` also makes it part of that model's
+    lineage, for a run kept as a result of its own (a fit's). ``stimuli=False`` leaves out the
+    waveforms played, when another run already published them.
+    """
     dt_ms = result.dt.to("millisecond").magnitude
     state = SimulationStateInput(
         model=result.model.id,
@@ -361,10 +373,11 @@ async def apublish_simulation(
                 label=label(trace),
             ),
             simulation=state,
+            derived_from=derived_from,
         )
         for index, trace in enumerate(result.recordings)
     ]
-    stimuli = [
+    played = [
         await aupload_trace(
             elektro,
             trace,
@@ -379,14 +392,14 @@ async def apublish_simulation(
                 label=label(trace),
             ),
         )
-        for index, trace in enumerate(result.stimuli)
+        for index, trace in enumerate(result.stimuli if stimuli else [])
     ]
     clock = await elektro.acreate_session(
         name=result.name,
-        datasets=[dataset.id for dataset in [*recordings, *stimuli]],
+        datasets=[dataset.id for dataset in [*recordings, *played]],
         time_unit=Unit("millisecond"),
         sampling=SamplingInput(
             rate=Frequency(f"{1000.0 / dt_ms} Hz"), t_start=Duration("0 ms")
         ),
     )
-    return PublishedRun(clock=clock, recordings=recordings, stimuli=stimuli)
+    return PublishedRun(clock=clock, recordings=recordings, stimuli=played)
