@@ -20,9 +20,11 @@ from typing import TYPE_CHECKING, cast
 import obstore
 
 from elektro.io.obstore import (
+    UPLOAD_CHECKSUM,
     awrite_dataarray_to_zarr,
     create_s3_store,
     create_zarr_store_path,
+    part_size_for,
     write_dataarray_to_zarr,
 )
 from elektro.scalars import (
@@ -64,7 +66,10 @@ async def astore_xarray_input(
     """Stores an xarray in the DataLayer"""
     array = xarray.value
     store_path = create_zarr_store_path(
-        endpoint_url, credentials, proxy=proxy, certificates=certificates
+        endpoint_url,
+        credentials,
+        proxy=proxy,
+        certificates=certificates,
     )
 
     try:
@@ -83,7 +88,7 @@ async def astore_xarray_input(
         ) from e
 
 
-def _parquet_payload(value: object) -> "tuple[object, Path | None]":
+def _parquet_payload(value: object) -> "tuple[Path | BytesIO, Path | None]":
     """What to hand ``obstore.put``, and the scratch file to delete afterwards.
 
     Vendored from mikro. A ``Path`` is streamed as-is; a ``Table`` or ``RecordBatchReader`` is
@@ -128,14 +133,23 @@ def _store_parquet_input(
 ) -> str:
     """Store a parquet table in the DataLayer via obstore."""
     store = create_s3_store(
-        endpoint_url, credentials, proxy=proxy, certificates=certificates
+        endpoint_url,
+        credentials,
+        proxy=proxy,
+        certificates=certificates,
+        checksum_algorithm=UPLOAD_CHECKSUM,
     )
     payload, scratch = _parquet_payload(parquet_input.value)
 
     s3_path = f"s3://{credentials.bucket}/{credentials.key}"
     try:
         logger.debug(f"Uploading parquet to {s3_path} at {endpoint_url}...")
-        obstore.put(store, credentials.key, payload)
+        obstore.put(
+            store,
+            credentials.key,
+            payload,
+            chunk_size=part_size_for(_remaining_bytes(payload)),
+        )
         logger.info(f"Successfully uploaded parquet to {s3_path} at {endpoint_url}")
         return credentials.store
     except Exception as e:
@@ -200,7 +214,10 @@ def _store_sparse_into_grant(
 
     layouts = sparse.layouts
     store_path = create_zarr_store_path(
-        endpoint_url, credentials, proxy=proxy, certificates=certificates
+        endpoint_url,
+        credentials,
+        proxy=proxy,
+        certificates=certificates,
     )
     s3_path = f"s3://{credentials.bucket}/{credentials.key}"
     try:
@@ -229,13 +246,19 @@ async def astore_mesh_file(
         credentials,
         proxy=datalayer.proxy,
         certificates=datalayer.certificates,
+        checksum_algorithm=UPLOAD_CHECKSUM,
     )
 
     try:
         logger.debug(
             f"Uploading mesh to s3://{credentials.bucket}/{credentials.key} at {endpoint_url}..."
         )
-        await obstore.put_async(store, credentials.key, mesh.value)
+        await obstore.put_async(
+            store,
+            credentials.key,
+            mesh.value,
+            chunk_size=part_size_for(_remaining_bytes(mesh.value)),
+        )
         logger.info(
             f"Successfully uploaded mesh to s3://{credentials.bucket}/{credentials.key} at {endpoint_url}"
         )
@@ -246,26 +269,10 @@ async def astore_mesh_file(
         ) from e
 
 
-#: Sent with every request and part of a big-file upload, so the object store verifies it.
-BIGFILE_CHECKSUM = "SHA256"
-
-
-def part_size_for(size: int) -> int:
-    """The part size the server's digest of a ``size``-byte file is cut at (``arkitekt_datalayer.digest``).
-
-    8 MiB, doubled until the parts fit S3's 10,000. Computed here, not read off the grant, so
-    an upload to a hub that does not advertise it still has its digest verified on arrival.
-    """
-    part = 8 * 1024 * 1024
-    while size > part * 10_000:
-        part *= 2
-    return part
-
-
 def _remaining_bytes(value: object) -> int:
     """How many bytes a write will send: a buffer's length, a path's size, or a file object's rest, left where it was."""
     if isinstance(value, (bytes, bytearray, memoryview)):
-        return len(value)
+        return memoryview(value).nbytes
     if isinstance(value, (str, os.PathLike)):
         return os.path.getsize(value)
     stream = cast("io.IOBase", value)
@@ -287,7 +294,7 @@ async def aupload_bigfile(
         credentials,
         proxy=datalayer.proxy,
         certificates=datalayer.certificates,
-        checksum_algorithm=BIGFILE_CHECKSUM,
+        checksum_algorithm=UPLOAD_CHECKSUM,
     )
 
     try:
@@ -357,7 +364,10 @@ def _store_xarray_via_obstore(
 ) -> str:
     """Stores an xarray in the DataLayer synchronously via obstore/zarr."""
     store_path = create_zarr_store_path(
-        endpoint_url, credentials, proxy=proxy, certificates=certificates
+        endpoint_url,
+        credentials,
+        proxy=proxy,
+        certificates=certificates,
     )
 
     try:
@@ -388,7 +398,7 @@ def _store_bigfile_via_obstore(
         credentials,
         proxy=proxy,
         certificates=certificates,
-        checksum_algorithm=BIGFILE_CHECKSUM,
+        checksum_algorithm=UPLOAD_CHECKSUM,
     )
 
     try:
@@ -420,14 +430,23 @@ def _store_mesh_via_obstore(
 ) -> str:
     """Store a mesh file in the DataLayer synchronously via obstore."""
     store = create_s3_store(
-        endpoint_url, credentials, proxy=proxy, certificates=certificates
+        endpoint_url,
+        credentials,
+        proxy=proxy,
+        certificates=certificates,
+        checksum_algorithm=UPLOAD_CHECKSUM,
     )
 
     try:
         logger.debug(
             f"Uploading mesh (sync/obstore) to s3://{credentials.bucket}/{credentials.key} at {endpoint_url}..."
         )
-        obstore.put(store, credentials.key, mesh.value)
+        obstore.put(
+            store,
+            credentials.key,
+            mesh.value,
+            chunk_size=part_size_for(_remaining_bytes(mesh.value)),
+        )
         logger.info(
             f"Successfully uploaded mesh (sync/obstore) to s3://{credentials.bucket}/{credentials.key} at {endpoint_url}"
         )

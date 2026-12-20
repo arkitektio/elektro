@@ -1,6 +1,7 @@
 """Helpers for reading and writing Elektro S3 objects via obstore."""
 
 import asyncio
+import contextlib
 import datetime
 import threading
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from elektro.utils import rechunk
 if TYPE_CHECKING:
     from obstore.store import ClientConfig, RetryConfig, S3Credential
     from pyarrow import Table  # type: ignore
+    from zarr.core.buffer import Buffer
 
     from elektro.datalayer import DataLayer
 
@@ -105,6 +107,50 @@ class RefreshingUploadCredentials:
                 "token": self._grant.session_token or None,
                 "expires_at": self._expires_at,
             }
+
+
+#: Sent with every write, so the object store verifies each object as it arrives, and the
+#: server reads its digest back instead of the bytes (``arkitekt_datalayer.digest``).
+UPLOAD_CHECKSUM = "SHA256"
+
+
+def part_size_for(size: int) -> int:
+    """The part size the server's digest of a ``size``-byte object is cut at (``arkitekt_datalayer.digest``).
+
+    8 MiB, doubled until the parts fit S3's 10,000. An object no larger goes up in one request.
+    """
+    part = 8 * 1024 * 1024
+    while size > part * 10_000:
+        part *= 2
+    return part
+
+
+class ChecksummedObjectStore(ZarrObjectStore):
+    """zarr's obstore adapter, writing each object in :func:`part_size_for` parts.
+
+    zarr's own ``set`` takes obstore's default of 5 MiB parts, whose checksum is not the
+    object's digest. With these, a shard up to 8 MiB is one request and the checksum the
+    store verified is its digest.
+    """
+
+    async def set(self, key: str, value: "Buffer") -> None:
+        self._check_writable()
+        buf = value.as_buffer_like()
+        await obstore.put_async(
+            self.store, key, buf, chunk_size=part_size_for(memoryview(buf).nbytes)
+        )
+
+    async def set_if_not_exists(self, key: str, value: "Buffer") -> None:
+        self._check_writable()
+        buf = value.as_buffer_like()
+        with contextlib.suppress(obstore.exceptions.AlreadyExistsError):
+            await obstore.put_async(
+                self.store,
+                key,
+                buf,
+                mode="create",
+                chunk_size=part_size_for(memoryview(buf).nbytes),
+            )
 
 
 def create_s3_store(
@@ -196,13 +242,14 @@ def create_zarr_store_path(
     reads and writes ``<bucket>/zarr.json``, which a prefix-scoped STS grant denies with
     a 403. A node at the root has no parents to walk.
     """
-    zarr_store = ZarrObjectStore(
+    zarr_store = ChecksummedObjectStore(
         create_s3_store(
             endpoint_url,
             grant,
             prefix=grant.key,
             proxy=proxy,
             certificates=certificates,
+            checksum_algorithm=UPLOAD_CHECKSUM,
         )
     )
     return StorePath(zarr_store, "")

@@ -360,14 +360,6 @@
                     "endColumn": 38,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 44,
-                    "endColumn": 51,
-                    "lineCount": 1
-                }
             }
         ],
         "./elektro/middleware/upload.py": [

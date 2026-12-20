@@ -43,6 +43,6 @@ def test_a_big_file_store_sends_sha256_on_every_part(
         expires_in=3600,
     )
     store = create_s3_store(
-        "http://s3.test", cast(Any, grant), checksum_algorithm=upload.BIGFILE_CHECKSUM
+        "http://s3.test", cast(Any, grant), checksum_algorithm=upload.UPLOAD_CHECKSUM
     )
     assert cast(dict[str, Any], store.config)["checksum_algorithm"] == "SHA256"
